@@ -18,7 +18,7 @@ on:
         default: ''
 
 permissions:
-  contents: write  # 发 GitHub Release 需要写权限
+  contents: read
   packages: write
 
 jobs:
@@ -37,8 +37,9 @@ jobs:
             V="$PIN"
             PINNED=true
           else
-            # 与 Dockerfile 共用同一个解析脚本，避免两处逻辑跑偏
-            V=$(sh Snell/resolve-version.sh amd64)
+            # 两个架构分别解析：官方可能分批发版，取两栈都可用的最新版，
+            # 避免把 amd64 的版本硬套给 arm64 导致下载 404。
+            V=$(sh Snell/resolve-version.sh --common amd64 aarch64)
             PINNED=false
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
@@ -73,10 +74,11 @@ jobs:
       - name: 准备镜像 tags
         id: tags
         run: |
-          TAGS="ghcr.io/x-ww/snell:${{ steps.version.outputs.version }}"
-          # 手动锁定旧版本时，不移动 6 这个 tag
-          if [ "${{ steps.version.outputs.pinned }}" != "true" ]; then
-            TAGS="$TAGS,ghcr.io/x-ww/snell:6"
+          # 默认 tag 用 latest：ghcr.io/x-ww/snell 不带 tag 时即指向它
+          TAGS="ghcr.io/x-ww/snell:${{ steps.version.outputs.version }},ghcr.io/x-ww/snell:latest"
+          # 手动锁定旧版本时，不移动 latest
+          if [ "${{ steps.version.outputs.pinned }}" = "true" ]; then
+            TAGS="ghcr.io/x-ww/snell:${{ steps.version.outputs.version }}"
           fi
           echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
           echo "Tags: $TAGS"
@@ -97,7 +99,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # 清理历史预发布 tag（rc/beta 等），只保留正式版与 6 浮动 tag。
+      # 清理历史预发布 tag（rc/beta 等）。
+      # DELETE 针对整个包版本，会连带删除该版本上的所有 tag，
+      # 因此只有当该版本的全部 tag 都是可删的预发布版本时才删除：
+      # 只要挂着 latest、当前版本、正式版或非版本号 tag，整个版本都保留。
       # 必须走 GitHub Packages REST API：GHCR 的 Docker Registry DELETE 接口
       # 返回 405（不支持），只有 Packages API 能删。
       # 需要 packages:write 权限。失败不阻塞构建，仅提示。
@@ -110,7 +115,7 @@ jobs:
           CURRENT="${{ steps.version.outputs.version }}"
           OWNER="x-ww"
           PKG="snell"
-          echo "当前版本: $CURRENT（永不删除）"
+          echo "当前版本: ${CURRENT}（永不删除）；latest 为默认浮动 tag（永不删除）"
 
           # 列出所有版本及其 tag：id <TAB> tag1,tag2
           LIST=$(gh api "/users/${OWNER}/packages/container/${PKG}/versions" \
@@ -122,64 +127,27 @@ jobs:
 
           echo "$LIST" | while IFS="$(printf '\t')" read -r VID TAGS; do
             [ -z "${VID:-}" ] && continue
-            echo "${TAGS:-}" | tr ',' '\n' | while read -r TAG; do
-              [ -z "$TAG" ] && continue
-              # 保留：6 浮动 tag、当前版本、非版本号格式的 tag
-              [ "$TAG" = "6" ] && continue
-              [ "$TAG" = "$CURRENT" ] && continue
-              echo "$TAG" | grep -qE '^[0-9]+\.[0-9]+' || continue
-              # 只删预发布：版本号里含非数字字符
-              echo "$TAG" | grep -qE '[^0-9.]' || continue
+            [ -n "${TAGS:-}" ] || continue
 
-              if gh api -X DELETE "/users/${OWNER}/packages/container/${PKG}/versions/${VID}" 2>/dev/null; then
-                echo "  已删除预发布: $TAG (version id=$VID)"
-              else
-                echo "  删除 $TAG 失败（version id=$VID），继续"
-              fi
+            KEEP=0
+            for TAG in $(printf '%s' "$TAGS" | tr ',' '\n'); do
+              [ "$TAG" = "latest" ] && KEEP=1
+              [ "$TAG" = "$CURRENT" ] && KEEP=1
+              # 非版本号 tag（例如历史遗留的 6）保留
+              echo "$TAG" | grep -qE '^[0-9]+\.[0-9]+' || KEEP=1
+              # 正式版（纯数字与点号）保留，只删预发布
+              echo "$TAG" | grep -qE '[^0-9.]' || KEEP=1
             done
+
+            if [ "$KEEP" -eq 1 ]; then
+              echo "  保留 $VID ($TAGS)"
+              continue
+            fi
+
+            if gh api -X DELETE "/users/${OWNER}/packages/container/${PKG}/versions/${VID}" >/dev/null 2>&1; then
+              echo "  已删除预发布版本 $VID (tags=$TAGS)"
+            else
+              echo "  删除 version $VID 失败，继续"
+            fi
           done
 
-      # 构建完成后把官方更新说明发到 GitHub Releases（同一版本已发过则跳过）
-      - name: 发布 GitHub Release
-        if: github.event_name != 'schedule' || steps.check.outputs.exists != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          V="${{ steps.version.outputs.version }}"
-          TAG="snell-v$V"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG 已存在，跳过"
-            exit 0
-          fi
-          NOTES_URL="https://kb.nssurge.com/surge-knowledge-base/release-notes/snell.md"
-          RAW=$(curl -fsSL --max-time 20 "$NOTES_URL")
-          # 从官方 release notes 切出该版本的小节；RC 版本切不到时回退到基线版本小节
-          extract() {
-            echo "$RAW" | awk -v h="### v$1" '
-              $0 == h {p=1; next}
-              p && /^### / {exit}
-              p {print}'
-          }
-          SECTION=$(extract "$V"); USED="$V"
-          if [ -z "$SECTION" ]; then
-            BASE=$(echo "$V" | sed -E 's/[^0-9.].*//')
-            if [ "$BASE" != "$V" ]; then SECTION=$(extract "$BASE"); USED="$BASE"; fi
-          fi
-          OFFICIAL_PAGE="${NOTES_URL%.md}"
-          if [ -n "$SECTION" ]; then
-            BODY="Docker 镜像 ghcr.io/x-ww/snell:${V} 已构建推送。
-
-          ## 官方更新说明（v${USED}）
-
-          ${SECTION}
-
-          ---
-          官方原文：${OFFICIAL_PAGE}"
-          else
-            BODY="Docker 镜像 ghcr.io/x-ww/snell:${V} 已构建推送。
-
-          官方 release notes 中暂无 v${V} 的单独说明，详见官方原文：${OFFICIAL_PAGE}"
-          fi
-          gh release create "$TAG" --title "Snell v${V}" --notes "$BODY"
-          echo "已创建 Release $TAG"

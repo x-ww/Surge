@@ -13,7 +13,7 @@ docker compose up -d
 ```
 
 - 必须挂载 `snell-server.conf`
-- 镜像每天自动跟进官方最新 v6（beta 和正式版都算）并构建
+- 镜像每天自动跟进官方最新 v6（beta 和正式版都算）并构建；`ghcr.io/x-ww/snell` 不带 tag 时即指向 `latest`，始终是最新构建的版本（另有 `ghcr.io/x-ww/snell:<版本号>` 可供锁定）
 - 容器以非特权用户（uid/gid 1000）运行，并丢弃全部 capabilities
 
 ## snell-server.conf 配置
@@ -40,7 +40,7 @@ snell 和 shadow-tls 一起跑，流量先经 Shadow-TLS 再转发给 Snell：
 ```yaml
 services:
   snell:
-    image: ghcr.io/x-ww/snell:6
+    image: ghcr.io/x-ww/snell
     container_name: snell
     restart: unless-stopped
     network_mode: host

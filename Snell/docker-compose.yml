@@ -1,6 +1,6 @@
 services:
   snell:
-    image: ghcr.io/x-ww/snell:6
+    image: ghcr.io/x-ww/snell
     container_name: snell
     restart: unless-stopped
     network_mode: host
