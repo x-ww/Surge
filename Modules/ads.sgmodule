@@ -1,0 +1,37 @@
+#!name=ads
+#!desc=去广告（引用上游列表），需开启 MITM 才能完整生效
+#!category=x-ww
+#!author=x-ww
+#!homepage=https://github.com/x-ww/Surge
+#!requirement=CORE_VERSION>=20
+
+[Rule]
+# 视频站放行：Sukka 上游列表会拦截 B 站播放/HTTPDNS 链路，
+# 命中后表现为无限缓冲或黑屏。模块的规则会插到主配置最顶部，
+# 所以白名单必须写在下面的 REJECT 规则之前。
+DOMAIN,httpdns.bilivideo.com,DIRECT
+DOMAIN,dataflow.biliapi.com,DIRECT
+DOMAIN-SUFFIX,mcdn.bilivideo.cn,DIRECT
+DOMAIN-SUFFIX,mcdn.bilivideo.com,DIRECT
+DOMAIN-SUFFIX,mcdn.bilivideo.net,DIRECT
+DOMAIN-SUFFIX,mountaintoys.cn,DIRECT
+DOMAIN-SUFFIX,bilivideo.com,DIRECT
+DOMAIN-SUFFIX,bilivideo.cn,DIRECT
+DOMAIN-SUFFIX,bilivideo.net,DIRECT
+DOMAIN-SUFFIX,biliapi.com,DIRECT
+DOMAIN-SUFFIX,biliapi.net,DIRECT
+DOMAIN-SUFFIX,bilibili.com,DIRECT
+DOMAIN-SUFFIX,hdslb.com,DIRECT
+URL-REGEX,^https?://\d+\.\d+\.\d+\.\d+(:\d+)?/\d+/(resolve|sign_d),DIRECT
+
+# 域名主体（Sukka 规则集，DOMAIN-SET 磁盘索引，内存开销低）
+DOMAIN-SET,https://ruleset.skk.moe/List/domainset/reject.conf,REJECT
+DOMAIN-SET,https://ruleset.skk.moe/List/domainset/reject_extra.conf,REJECT
+DOMAIN-SET,https://ruleset.skk.moe/List/domainset/reject_phishing.conf,REJECT
+# 通配符 + 关键词（含 doubleclick 等 KEYWORD 规则）
+RULE-SET,https://ruleset.skk.moe/List/non_ip/reject.conf,REJECT
+# 静默丢包
+RULE-SET,https://ruleset.skk.moe/List/non_ip/reject-drop.conf,REJECT-DROP
+RULE-SET,https://ruleset.skk.moe/List/non_ip/reject-no-drop.conf,REJECT-NO-DROP
+# 广告落地页 IP（放最后，会触发 DNS 解析）
+RULE-SET,https://ruleset.skk.moe/List/ip/reject.conf,REJECT-DROP
