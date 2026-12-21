@@ -1,4 +1,4 @@
-#!name=AdBlock
+#!name=ads
 #!desc=去广告（引用上游列表），需开启 MITM 才能完整生效
 #!category=x-ww
 #!author=x-ww
