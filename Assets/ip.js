@@ -94,8 +94,13 @@
     return [...new Set([label, ...extra].filter(Boolean))].join(" · ");
   };
 
+  // 去掉 ISP 末尾的法律实体后缀，避免面板第一行过长换行
+  const shortIsp = (isp) => String(isp || "")
+    .replace(/[\s,]+(?:co\.,?\s*ltd\.?|pte\.?\s*ltd\.?|llc|l\.l\.c\.|inc\.?|incorporated|corp\.?|corporation|ltd\.?|limited|plc|llp|gmbh|ag|s\.?a\.?s\.?|s\.?a\.?|b\.?v\.?|n\.?v\.?|company|co\.?)$/i, "")
+    .trim();
+
   // ASN + ISP 合成一行;拿不到 ASN 就只剩 ISP
-  const networkInfo = (geo) => [geo.asn ? `AS${geo.asn}` : "", geo.isp].filter(Boolean).join(" · ");
+  const networkInfo = (geo) => [geo.asn ? `AS${geo.asn}` : "", shortIsp(geo.isp)].filter(Boolean).join(" · ");
 
   // 身份行：ASN + ISP + 类型
   const identityText = (geo) => {
