@@ -1,10 +1,8 @@
 (async () => {
   // 数据链路(单栈展示):
-  //   ip.sb api-ipv4/api-ipv6 -> 两栈地址 + ISP(geoip 自带,不再逐地址二次查询)
-  //   HackMyIP /api/score     -> 当前出口质量分/类型 + 同源 network/location(ip.sb 双栈失败时兜底),IP 对得上才采用质量分
-  //   AbuseIPDB(可选)         -> 所展示地址的信誉分,需要模块参数 abuseipdb_key
-  // 两栈仍各查一次(单栈环境可用,且质量分只认出口地址,不查就丢),但面板只展示一个:
-  // 能对上质量分的那栈优先(否则分就丢了),再退回 IPv4 / IPv6。ip.sb 全失败时用 HackMyIP 同源数据兜底，全链路失败才回退缓存并标 alert。
+  //   HackMyIP /api/score -> 当前出口 IP/位置/ASN/ISP/类型/质量分(同源数据,不再查询 ip.sb)
+  //   AbuseIPDB(可选)     -> 所展示地址的信誉分,需要模块参数 abuseipdb_key
+  // 基础信息一次请求拿全；全部失败时回退上次缓存并标 alert。
   const CACHE_KEY = "x-ww.ip-panel.last";
 
   const decode = (value) => {
@@ -49,19 +47,8 @@
     return null;
   };
 
-  const fetchGeo = async (url) => {
-    const r = await fetchJson(url);
-    if (!r || !r.ip) return null;
-    return {
-      ip:           r.ip,
-      country_code: r.country_code || "",
-      asn:          toAsn(r.asn),
-      isp:          r.isp || r.organization || "",
-    };
-  };
-
   // /api/score 同时返回 location / network / privacy，均对应本次调用的同一出口 IP
-  const fetchQuality = async () => {
+  const fetchInfo = async () => {
     const r = await fetchJson("https://hackmyip.com/api/score");
     const d = r && r.success && r.data;
     const p = d && d.privacy;
@@ -78,7 +65,7 @@
         datacenter:  p.is_datacenter === true,
         residential: p.is_residential === true,
       },
-      // HackMyIP 同源地理/网络信息：ip.sb 双栈都失败时直接兜底展示
+      // 同源地理/网络信息
       geo: {
         ip:           d.ip,
         country_code: loc.country_code || loc.country || "",
@@ -144,15 +131,6 @@
     .filter(Boolean)
     .join("\n");
 
-  // 只展示一个栈:质量分只属于当前出口,对得上就用它,否则退回 IPv4
-  const pickPrimary = (geo4, geo6, quality) => {
-    if (quality) {
-      if (geo4 && geo4.ip === quality.ip) return geo4;
-      if (geo6 && geo6.ip === quality.ip) return geo6;
-    }
-    return geo4 || geo6;
-  };
-
   const stamp = (ts) => {
     const d = new Date(ts);
     const p = (n) => String(n).padStart(2, "0");
@@ -169,18 +147,10 @@
   };
 
   try {
-    const [geo4, geo6, qResult] = await Promise.all([
-      fetchGeo("https://api-ipv4.ip.sb/geoip").catch(() => null),
-      fetchGeo("https://api-ipv6.ip.sb/geoip").catch(() => null),
-      fetchQuality().catch(() => null),
-    ]);
-    const quality = qResult ? qResult.quality : null;
-
-    // /api/score 只评当前调用出口;IP 对得上谁就归谁,对不上就不用
-    // ip.sb 双栈都失败时,直接用 HackMyIP 自带的同源 location/network 兜底,不丢质量分
-    const geo = pickPrimary(geo4, geo6, quality) || (qResult && qResult.geo);
-    if (!geo || !geo.ip) return staleFallback("IPv4/IPv6 查询失败");
-    if (quality && quality.ip === geo.ip) geo.quality = quality;
+    const info = await fetchInfo().catch(() => null);
+    const geo = info && info.geo;
+    if (!geo || !geo.ip) return staleFallback("IP 查询失败");
+    if (info.quality && info.quality.ip === geo.ip) geo.quality = info.quality;
 
     const rep = await fetchAbuse(geo.ip).catch(() => null);
     if (rep) geo.reputation = rep;
