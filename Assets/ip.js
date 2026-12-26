@@ -1,23 +1,22 @@
 (async () => {
   // 数据链路(单栈展示):
   //   ip.sb api-ipv4/api-ipv6 -> 两栈地址 + ISP(geoip 自带,不再逐地址二次查询)
-  //   HackMyIP /api/score     -> 只给"当前调用者"打质量分/类型,IP 对得上才采用,绝不张冠李戴
+  //   HackMyIP /api/score     -> 当前出口质量分/类型 + 同源 network/location(ip.sb 双栈失败时兜底),IP 对得上才采用质量分
   //   AbuseIPDB(可选)         -> 所展示地址的信誉分,需要模块参数 abuseipdb_key
   // 两栈仍各查一次(单栈环境可用,且质量分只认出口地址,不查就丢),但面板只展示一个:
-  // 能对上质量分的那栈优先(否则分就丢了),再退回 IPv4 / IPv6。全失败回退上次缓存并标 alert。
+  // 能对上质量分的那栈优先(否则分就丢了),再退回 IPv4 / IPv6。ip.sb 全失败时用 HackMyIP 同源数据兜底，全链路失败才回退缓存并标 alert。
   const CACHE_KEY = "x-ww.ip-panel.last";
 
   const decode = (value) => {
     try { return decodeURIComponent(value); } catch (_) { return value; }
   };
 
-  const args = Object.fromEntries(
-    ($argument || "").split("&").filter(Boolean).map(s => {
-      const i = s.indexOf("=");
-      if (i < 0) return [s, ""];
-      return [s.slice(0, i), decode(s.slice(i + 1))];
-    })
-  );
+  const rawArgument = typeof $argument === "string" ? $argument : "";
+  const KEY_PREFIX = "abuseipdb_key=";
+  // 只有 abuseipdb_key 一个参数：直接取前缀后的完整值，避免值含 & 或 = 时被拆分截断
+  const abuseipdbKey = rawArgument.startsWith(KEY_PREFIX)
+    ? decode(rawArgument.slice(KEY_PREFIX.length)).trim()
+    : "";
 
   // style 一旦给出,icon / icon-color 会被忽略,所以成功态不传 style
   const done = (title, content, style) => $done({
@@ -41,39 +40,60 @@
     try { return JSON.parse(body); } catch (_) { return null; }
   };
 
+  const toAsn = (value) => {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "") {
+      const n = Number(value);
+      if (Number.isFinite(n)) return n;
+    }
+    return null;
+  };
+
   const fetchGeo = async (url) => {
     const r = await fetchJson(url);
     if (!r || !r.ip) return null;
     return {
       ip:           r.ip,
       country_code: r.country_code || "",
-      asn:          typeof r.asn === "number" ? r.asn : null,
+      asn:          toAsn(r.asn),
       isp:          r.isp || r.organization || "",
     };
   };
 
-  // /api/score 的 privacy 只有 type/score/grade/label/is_vpn/is_datacenter/is_residential
+  // /api/score 同时返回 location / network / privacy，均对应本次调用的同一出口 IP
   const fetchQuality = async () => {
     const r = await fetchJson("https://hackmyip.com/api/score");
-    const p = r && r.success && r.data && r.data.privacy;
-    if (!p || !r.data.ip) return null;
+    const d = r && r.success && r.data;
+    const p = d && d.privacy;
+    if (!d || !d.ip || !p) return null;
+    const loc = d.location || {};
+    const net = d.network || {};
     return {
-      ip:          r.data.ip,
-      score:       typeof p.score === "number" ? p.score : "",
-      grade:       p.grade || "",
-      type:        p.type || "",
-      vpn:         p.is_vpn === true,
-      datacenter:  p.is_datacenter === true,
-      residential: p.is_residential === true,
+      quality: {
+        ip:          d.ip,
+        score:       typeof p.score === "number" ? p.score : "",
+        grade:       p.grade || "",
+        type:        p.type || "",
+        vpn:         p.is_vpn === true,
+        datacenter:  p.is_datacenter === true,
+        residential: p.is_residential === true,
+      },
+      // HackMyIP 同源地理/网络信息：ip.sb 双栈都失败时直接兜底展示
+      geo: {
+        ip:           d.ip,
+        country_code: loc.country_code || loc.country || "",
+        asn:          toAsn(net.asn),
+        isp:          net.isp || net.organization || "",
+      },
     };
   };
 
   // abuseConfidenceScore 越高越脏,反转为 0-100 的信誉分
   const fetchAbuse = async (ip) => {
-    if (!ip || !args.abuseipdb_key) return null;
+    if (!ip || !abuseipdbKey) return null;
     const r = await fetchJson(
       `https://api.abuseipdb.com/api/v2/check?ipAddress=${encodeURIComponent(ip)}&maxAgeInDays=90`,
-      { Accept: "application/json", Key: args.abuseipdb_key }
+      { Accept: "application/json", Key: abuseipdbKey }
     );
     const data = r && r.data;
     if (!data || typeof data.abuseConfidenceScore !== "number") return null;
@@ -149,15 +169,17 @@
   };
 
   try {
-    const [geo4, geo6, quality] = await Promise.all([
+    const [geo4, geo6, qResult] = await Promise.all([
       fetchGeo("https://api-ipv4.ip.sb/geoip").catch(() => null),
       fetchGeo("https://api-ipv6.ip.sb/geoip").catch(() => null),
       fetchQuality().catch(() => null),
     ]);
-    if (!geo4 && !geo6) return staleFallback("IPv4/IPv6 查询失败");
+    const quality = qResult ? qResult.quality : null;
 
     // /api/score 只评当前调用出口;IP 对得上谁就归谁,对不上就不用
-    const geo = pickPrimary(geo4, geo6, quality);
+    // ip.sb 双栈都失败时,直接用 HackMyIP 自带的同源 location/network 兜底,不丢质量分
+    const geo = pickPrimary(geo4, geo6, quality) || (qResult && qResult.geo);
+    if (!geo || !geo.ip) return staleFallback("IPv4/IPv6 查询失败");
     if (quality && quality.ip === geo.ip) geo.quality = quality;
 
     const rep = await fetchAbuse(geo.ip).catch(() => null);
