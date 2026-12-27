@@ -458,6 +458,13 @@
     return shorter && shorter.length < primary.length ? shorter : primary;
   };
 
+  const normalizeAsn = (value) => {
+    const raw = String(value == null ? "" : value).trim().toUpperCase();
+    if (/^AS\d+$/.test(raw)) return raw;
+    if (/^\d+$/.test(raw)) return `AS${raw}`;
+    return "";
+  };
+
   const parseScoreValue = (raw) => {
     if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(0, Math.min(100, Math.round(raw)));
     if (typeof raw === "string" && raw.trim() !== "") {
@@ -506,6 +513,7 @@
     const geo = {
       ip: queriedIp,
       country_code: country,
+      asn: normalizeAsn(net.asn),
       isp: pickIsp(net.provider, net.organisation),
       type,
       risk,
@@ -544,7 +552,7 @@
     return f ? `${f} ${geo.ip}` : geo.ip;
   };
 
-  const identityText = (geo) => [geo.isp, geo.type]
+  const identityText = (geo) => [geo.asn, geo.isp, geo.type]
     .filter(Boolean)
     .join(" · ");
 
@@ -743,6 +751,7 @@
       const pcFresh = Boolean(
         existing
         && isPlainObject(existing.geo)
+        && hasOwn.call(existing.geo, "asn")
         && existing.pcAt > 0
         && (now - existing.pcAt < PROXYCHECK_TTL_MS)
         && existing.pcKeyHash === pcKeyHash
