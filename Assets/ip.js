@@ -95,20 +95,10 @@
   const pcKeyHash = hashKey(pcKey);
   const abuseKeyHash = hashKey(abuseKey);
 
-  const riskVisual = (risk) => {
-    if (typeof risk !== "number" || !Number.isFinite(risk)) {
-      return { icon: "network", "icon-color": "#8E8E93" };
-    }
-    if (risk <= 33) return { icon: "checkmark.shield.fill", "icon-color": "#34C759" };
-    if (risk <= 66) return { icon: "exclamationmark.shield.fill", "icon-color": "#FF9500" };
-    return { icon: "xmark.shield.fill", "icon-color": "#FF3B30" };
-  };
-
-  // style 一旦给出，icon / icon-color 会被忽略，所以成功态只传 icon / icon-color
-  const doneOk = (title, content, risk) => $done({
+  // 成功态不传 style / icon / icon-color，保持面板左侧无自定义图标
+  const doneOk = (title, content) => $done({
     title,
     content,
-    ...riskVisual(risk),
   });
 
   const doneStyled = (title, content, style) => $done({
@@ -468,13 +458,6 @@
     return shorter && shorter.length < primary.length ? shorter : primary;
   };
 
-  const normalizeAsn = (value) => {
-    const raw = String(value == null ? "" : value).trim().toUpperCase();
-    if (/^AS\d+$/.test(raw)) return raw;
-    if (/^\d+$/.test(raw)) return `AS${raw}`;
-    return "";
-  };
-
   const parseScoreValue = (raw) => {
     if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(0, Math.min(100, Math.round(raw)));
     if (typeof raw === "string" && raw.trim() !== "") {
@@ -523,7 +506,6 @@
     const geo = {
       ip: queriedIp,
       country_code: country,
-      asn: normalizeAsn(net.asn),
       isp: pickIsp(net.provider, net.organisation),
       type,
       risk,
@@ -562,7 +544,7 @@
     return f ? `${f} ${geo.ip}` : geo.ip;
   };
 
-  const identityText = (geo) => [geo.asn, geo.isp, geo.type]
+  const identityText = (geo) => [geo.isp, geo.type]
     .filter(Boolean)
     .join(" · ");
 
@@ -790,7 +772,7 @@
             touchEntry(cache, ip, existing);
             saveCache(cache);
           }
-          return doneOk(panelTitle(existing.geo), render(existing.geo, rep, repNote), existing.geo.risk);
+          return doneOk(panelTitle(existing.geo), render(existing.geo, rep, repNote));
         }
         if (pcBackedOff) {
           const reason = cache.pcBackoff.reason || (
@@ -933,8 +915,7 @@
       const displayRepNote = displayRep ? "" : repNote;
       return doneOk(
         panelTitle(nextEntry.geo),
-        render(nextEntry.geo, displayRep, displayRepNote),
-        nextEntry.geo.risk
+        render(nextEntry.geo, displayRep, displayRepNote)
       );
     };
 

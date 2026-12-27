@@ -10,4 +10,4 @@
 IP面板 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/ip.js,argument="proxycheck_key={{{proxycheck_key}}}&abuseipdb_key={{{abuseipdb_key}}}"
 
 [Panel]
-IP面板 = content="等待首次更新…",icon=network,script-name=IP面板,update-interval=3600
+IP面板 = content="等待首次更新…",script-name=IP面板,update-interval=3600
