@@ -1,0 +1,234 @@
+#!name=AdBlock Ultimate
+#!desc=本地去广告：高置信广告域名 + 高德开屏回包 + B站/小红书脚本；默认不拦推送/归因/统计
+#!category=x-ww
+#!author=x-ww
+#!homepage=https://github.com/x-ww/Surge
+#!requirement=CORE_VERSION>=20
+
+[Rule]
+# ============================================================
+# 规则顺序（重要，请勿随意调整）
+#   Surge 规则自上而下匹配，模块规则会插入主配置最前面。
+#   1) QUIC 降级：只针对下方需要 MITM 的 3 个精确主机；必须放在 B 站 DIRECT
+#      放行之前，否则会被 DOMAIN-SUFFIX,bilibili.com,DIRECT 抢先匹配。
+#   2) 本地高置信广告域名：离线核心；其中 cm.bilibili.com 必须放在 B 站放行之前。
+#   3) 放行区：沿用原 ads 模块验证过的 B 站/HTTPDNS 白名单，必须在 HTTPDNS 拦截
+#      与 Sukka 上游规则之前。
+#   4) HTTPDNS 拦截：故意不使用 pre-matching。带 pre-matching 的规则优先级高于普通
+#      规则，会绕过第 3 节的 URL-REGEX / IP 白名单，导致 B 站 HTTPDNS 失效；
+#      模块规则本身已位于主配置最顶部，无需 pre-matching。
+#   5) 上游 Sukka 规则（可选）：与 ads 模块完全相同的 7 条远程引用；纯本地/离线可注释。
+# ============================================================
+
+# --- 1) QUIC 降级（仅 3 个精确 MITM 主机，避免影响视频 CDN）---
+AND,((PROTOCOL,QUIC),(DOMAIN,app.bilibili.com)),REJECT
+AND,((PROTOCOL,QUIC),(DOMAIN,edith.xiaohongshu.com)),REJECT
+AND,((PROTOCOL,QUIC),(DOMAIN,m5.amap.com)),REJECT
+
+# --- 2) 本地高置信广告域名（离线核心）---
+# 仅收录纯广告 / 广告 SDK / 广告验证域名；不收录推送、安装归因、统计 SDK
+# （如友盟、Flurry、AppsFlyer、Adjust）以及业务共用主域（如 e.qq.com、alimama.com）。
+
+# Google / YouTube 广告
+DOMAIN-SUFFIX,doubleclick.net,REJECT
+DOMAIN-SUFFIX,googleadservices.com,REJECT
+DOMAIN-SUFFIX,googlesyndication.com,REJECT
+DOMAIN-SUFFIX,googletagservices.com,REJECT
+DOMAIN-SUFFIX,2mdn.net,REJECT
+DOMAIN-SUFFIX,admob.com,REJECT
+DOMAIN,adservice.google.com,REJECT
+
+# Amazon 广告
+DOMAIN-SUFFIX,amazon-adsystem.com,REJECT
+
+# 国际程序化广告 / SSP / 广告验证
+DOMAIN-SUFFIX,adnxs.com,REJECT
+DOMAIN-SUFFIX,rubiconproject.com,REJECT
+DOMAIN-SUFFIX,pubmatic.com,REJECT
+DOMAIN-SUFFIX,openx.net,REJECT
+DOMAIN-SUFFIX,casalemedia.com,REJECT
+DOMAIN-SUFFIX,criteo.com,REJECT
+DOMAIN-SUFFIX,criteo.net,REJECT
+DOMAIN-SUFFIX,taboola.com,REJECT
+DOMAIN-SUFFIX,outbrain.com,REJECT
+DOMAIN-SUFFIX,revcontent.com,REJECT
+DOMAIN-SUFFIX,mgid.com,REJECT
+DOMAIN-SUFFIX,zedo.com,REJECT
+DOMAIN-SUFFIX,undertone.com,REJECT
+DOMAIN-SUFFIX,yieldmo.com,REJECT
+DOMAIN-SUFFIX,sharethrough.com,REJECT
+DOMAIN-SUFFIX,triplelift.com,REJECT
+DOMAIN-SUFFIX,teads.tv,REJECT
+DOMAIN-SUFFIX,spotxchange.com,REJECT
+DOMAIN-SUFFIX,springserve.com,REJECT
+DOMAIN-SUFFIX,innovid.com,REJECT
+DOMAIN-SUFFIX,tremorhub.com,REJECT
+DOMAIN-SUFFIX,smartadserver.com,REJECT
+DOMAIN-SUFFIX,adform.net,REJECT
+DOMAIN-SUFFIX,indexww.com,REJECT
+DOMAIN-SUFFIX,contextweb.com,REJECT
+DOMAIN-SUFFIX,loopme.me,REJECT
+DOMAIN-SUFFIX,pubnative.net,REJECT
+DOMAIN-SUFFIX,yieldlab.net,REJECT
+DOMAIN-SUFFIX,serving-sys.com,REJECT
+DOMAIN-SUFFIX,flashtalking.com,REJECT
+DOMAIN-SUFFIX,moatads.com,REJECT
+DOMAIN-SUFFIX,doubleverify.com,REJECT
+DOMAIN-SUFFIX,integralads.com,REJECT
+
+# 移动广告 SDK / 聚合平台
+DOMAIN-SUFFIX,applovin.com,REJECT
+DOMAIN-SUFFIX,unityads.unity3d.com,REJECT
+DOMAIN-SUFFIX,ironsrc.com,REJECT
+DOMAIN-SUFFIX,supersonicads.com,REJECT
+DOMAIN-SUFFIX,vungle.com,REJECT
+DOMAIN-SUFFIX,mintegral.com,REJECT
+DOMAIN-SUFFIX,mobvista.com,REJECT
+DOMAIN-SUFFIX,pangle.io,REJECT
+DOMAIN-SUFFIX,pangolin-sdk-toutiao.com,REJECT
+DOMAIN-SUFFIX,pangolin-sdk-toutiao-b.com,REJECT
+DOMAIN-SUFFIX,pglstatp-toutiao.com,REJECT
+DOMAIN-SUFFIX,i18n-pglstatp.com,REJECT
+DOMAIN,pangolin.snssdk.com,REJECT
+DOMAIN,gromore.pangolin-sdk-toutiao.com,REJECT
+DOMAIN-SUFFIX,adcolony.com,REJECT
+DOMAIN-SUFFIX,chartboost.com,REJECT
+DOMAIN-SUFFIX,inmobi.com,REJECT
+DOMAIN-SUFFIX,mopub.com,REJECT
+DOMAIN-SUFFIX,startapp.com,REJECT
+DOMAIN-SUFFIX,tapjoy.com,REJECT
+DOMAIN-SUFFIX,fyber.com,REJECT
+DOMAIN-SUFFIX,smaato.com,REJECT
+DOMAIN-SUFFIX,digitalturbine.com,REJECT
+DOMAIN-SUFFIX,moloco.com,REJECT
+DOMAIN-SUFFIX,liftoff.io,REJECT
+DOMAIN-SUFFIX,adjoe.io,REJECT
+DOMAIN-SUFFIX,appodeal.com,REJECT
+DOMAIN-SUFFIX,toponad.com,REJECT
+DOMAIN-SUFFIX,tradplus.com,REJECT
+DOMAIN-SUFFIX,admost.com,REJECT
+
+# 国内广告联盟 / 广告 SDK
+# 优量汇（GDT）为腾讯广告专用域，只拦截广告请求与物料子域；不触碰 QQ/微信业务域。
+DOMAIN-SUFFIX,gdt.qq.com,REJECT
+DOMAIN,adsmind.gdtimg.com,REJECT
+DOMAIN,qzs.gdtimg.com,REJECT
+DOMAIN,adsmind.ugdtimg.com,REJECT
+DOMAIN,pgdt.ugdtimg.com,REJECT
+DOMAIN,pgdt.gtimg.cn,REJECT
+
+# 百度联盟
+DOMAIN-SUFFIX,mobads.baidu.com,REJECT
+DOMAIN-SUFFIX,mobads-logs.baidu.com,REJECT
+DOMAIN-SUFFIX,cpro.baidu.com,REJECT
+DOMAIN-SUFFIX,pos.baidu.com,REJECT
+DOMAIN-SUFFIX,eclick.baidu.com,REJECT
+DOMAIN,mobads-pre-config.cdn.bcebos.com,REJECT
+
+# 阿里妈妈 / Tanx 与第三方广告监测
+DOMAIN-SUFFIX,tanx.com,REJECT
+DOMAIN-SUFFIX,miaozhen.com,REJECT
+DOMAIN-SUFFIX,admaster.com.cn,REJECT
+DOMAIN-SUFFIX,mediav.com,REJECT
+DOMAIN-SUFFIX,irs01.com,REJECT
+DOMAIN-SUFFIX,irs01.net,REJECT
+
+# 快手联盟（精确子域，不拦 kuaishou.com 主业务）
+DOMAIN,open.e.kuaishou.com,REJECT
+DOMAIN,open.e.kuaishou.cn,REJECT
+
+# 国内 App 广告子域（绝不拦截业务主域）
+# cm.bilibili.com 必须位于下方 DOMAIN-SUFFIX,bilibili.com,DIRECT 之前，否则会被放行规则抢先匹配。
+DOMAIN,cm.bilibili.com,REJECT
+DOMAIN,sinaads.sina.com.cn,REJECT
+DOMAIN,sax.sina.com.cn,REJECT
+DOMAIN,amap-aos-info-nogw.amap.com,REJECT
+
+# --- 3) 放行区（沿用原 ads 模块；必须在 HTTPDNS 拦截与上游规则之前）---
+DOMAIN,httpdns.bilivideo.com,DIRECT
+DOMAIN,dataflow.biliapi.com,DIRECT
+DOMAIN-SUFFIX,mcdn.bilivideo.cn,DIRECT
+DOMAIN-SUFFIX,mcdn.bilivideo.com,DIRECT
+DOMAIN-SUFFIX,mcdn.bilivideo.net,DIRECT
+DOMAIN-SUFFIX,mountaintoys.cn,DIRECT
+DOMAIN-SUFFIX,bilivideo.com,DIRECT
+DOMAIN-SUFFIX,bilivideo.cn,DIRECT
+DOMAIN-SUFFIX,bilivideo.net,DIRECT
+DOMAIN-SUFFIX,biliapi.com,DIRECT
+DOMAIN-SUFFIX,biliapi.net,DIRECT
+DOMAIN-SUFFIX,bilibili.com,DIRECT
+DOMAIN-SUFFIX,hdslb.com,DIRECT
+URL-REGEX,^https?://\d+\.\d+\.\d+\.\d+(:\d+)?/\d+/(resolve|sign_d),DIRECT
+
+# --- 4) HTTPDNS 拦截（精确域名，位于放行区之后；故意不使用 pre-matching）---
+# 阿里云 HTTPDNS（B 站等通过 IP 直连的 HTTPDNS 已由上方 URL-REGEX 放行）
+DOMAIN,httpdns.alicdn.com,REJECT
+DOMAIN,httpdns-api.aliyuncs.com,REJECT
+DOMAIN,httpdns-sc.aliyuncs.com,REJECT
+IP-CIDR,203.107.1.0/24,REJECT,no-resolve
+
+# 百度
+DOMAIN,httpdns.baidu.com,REJECT
+DOMAIN,httpsdns.baidu.com,REJECT
+DOMAIN,httpdns.baidubce.com,REJECT
+
+# 微博
+DOMAIN,dns.weibo.cn,REJECT
+
+# 腾讯 / 微信
+DOMAIN,dns.weixin.qq.com,REJECT
+DOMAIN,dns.weixin.qq.com.cn,REJECT
+# 可选：aedns.weixin.qq.com 若影响小程序/公众号业务可保持注释；需要更彻底拦截时取消注释。
+# DOMAIN,aedns.weixin.qq.com,REJECT
+DOMAIN,httpdns.kg.qq.com,REJECT
+
+# 美团
+DOMAIN,httpdns.meituan.com,REJECT
+DOMAIN,httpdnsmultiapi.meituan.com,REJECT
+DOMAIN,httpdnsmultiapivip.meituan.com,REJECT
+
+# 网易
+DOMAIN,httpdns.n.netease.com,REJECT
+DOMAIN,httpdns-sdk.n.netease.com,REJECT
+DOMAIN,httpdns.music.163.com,REJECT
+DOMAIN,music.httpdns.c.163.com,REJECT
+DOMAIN,lofter.httpdns.c.163.com,REJECT
+DOMAIN,httpdns.yunxindns.com,REJECT
+
+# 京东
+DOMAIN,dns.jd.com,REJECT
+
+# --- 5) 上游 Sukka 规则（可选，默认启用；与 ads 模块引用完全一致）---
+# 纯本地 / 离线使用：注释掉本段即可，第 1-4 节不依赖网络。
+DOMAIN-SET,https://ruleset.skk.moe/List/domainset/reject.conf,REJECT
+DOMAIN-SET,https://ruleset.skk.moe/List/domainset/reject_extra.conf,REJECT
+DOMAIN-SET,https://ruleset.skk.moe/List/domainset/reject_phishing.conf,REJECT
+RULE-SET,https://ruleset.skk.moe/List/non_ip/reject.conf,REJECT
+RULE-SET,https://ruleset.skk.moe/List/non_ip/reject-drop.conf,REJECT-DROP
+RULE-SET,https://ruleset.skk.moe/List/non_ip/reject-no-drop.conf,REJECT-NO-DROP
+RULE-SET,https://ruleset.skk.moe/List/ip/reject.conf,REJECT-DROP
+
+[Map Local]
+# 只保留高德开屏这一条固定回包。HTTPS 下该主机必须在 [MITM] 中。
+# 高德主机未出现在本地拦截规则中（amap-aos-info-nogw 是另一个广告域）。
+# 如遇高德版本变化导致开屏卡住，注释本行即可恢复原响应。
+
+# 高德地图开屏：返回无广告结果
+^https?://m5\.amap\.com(?::\d+)?/ws/valueadded/alimama/splash_screen(?:\?|$) data-type=text data="{\"result\":\"false\",\"code\":\"7\"}" status-code=200 header="Content-Type:application/json"
+
+[Script]
+# 只保留 B 站与小红书两个脚本入口；脚本内部再按 host + path 精确分发。
+# 非目标路径、空 body、超过 1MiB、非法 JSON、未知结构一律 $done({}) 原样放行。
+# 关闭某个 App 时注释对应行，并从 [MITM] 删除其主机。
+
+# B 站：首页信息流 + 开屏（cm.bilibili.com 由本地域名规则拦截）
+AdBlock-Bilibili = type=http-response,pattern=^https?://app\.bilibili\.com(?::\d+)?/x/v2/(?:feed/index|splash)(?:[/?]|$),script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/adblock-ultimate.js,requires-body=true,max-size=1048576,timeout=15
+
+# 小红书：开屏配置 + 首页 / 关注 / 搜索 / 笔记组件
+AdBlock-XHS = type=http-response,pattern=^https?://edith\.xiaohongshu\.com(?::\d+)?/api/sns/(?:v\d+/)?(?:system_service/splash_config|homefeed|followfeed|search/notes|note/widgets)(?:\?|$),script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/adblock-ultimate.js,requires-body=true,max-size=1048576,timeout=15
+
+[MITM]
+# 仅列出脚本 / Map Local 实际需要的 3 个主机；不全局 MITM，不启用 skip-server-cert-verify。
+# 必须使用 %APPEND%，避免覆盖主配置或其他模块已声明的 MITM 主机。
+# amap-aos-info-nogw.amap.com 由本地域名规则整域 REJECT，不在 MITM 中。
+hostname = %APPEND% app.bilibili.com, edith.xiaohongshu.com, m5.amap.com
