@@ -4,10 +4,10 @@
 #!author=x-ww
 #!homepage=https://github.com/x-ww/Surge
 #!arguments=proxycheck_key,abuseipdb_key
-#!arguments-desc=可选: proxycheck.io 免费 API key（不填 100 次/天，填后 1000 次/天）；可选: AbuseIPDB API key（1000 次/天，填入后显示信誉分）。
+#!arguments-desc=可选: proxycheck.io 免费 API key（填后跳过无 key 探测，直享 1000 次/天）；可选: AbuseIPDB API key（填后并行查询信誉分，1000 次/天）。本地按 IP 缓存 3 小时。
 
 [Script]
-IP面板 = type=generic,timeout=30,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/ip.js,argument="proxycheck_key={{{proxycheck_key}}}&abuseipdb_key={{{abuseipdb_key}}}"
+IP面板 = type=generic,timeout=15,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/ip.js,argument="proxycheck_key={{{proxycheck_key}}}&abuseipdb_key={{{abuseipdb_key}}}"
 
 [Panel]
-IP面板 = content="等待首次更新…",script-name=IP面板,update-interval=3600
+IP面板 = content="等待首次更新…",icon=network,script-name=IP面板,update-interval=3600
