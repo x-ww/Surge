@@ -1,5 +1,5 @@
 /**
- * AdBlock Ultimate — Surge http-response script
+ * Hush — Surge http-response script
  *
  * Scope in this build: Bilibili (app.bilibili.com) and Xiaohongshu
  * (edith.xiaohongshu.com) only. Fixed answers for Amap live in [Map Local].
@@ -152,8 +152,21 @@
     return !!value && typeof value === "object" && !Array.isArray(value);
   }
 
+  function trimText(value) {
+    return typeof value === "string" ? value.replace(/^\s+|\s+$/g, "") : "";
+  }
+
   function isTruthyFlag(value) {
-    return value === true || value === 1 || value === "1" || value === "true";
+    if (value === true || value === 1) return true;
+    var text = trimText(value).toLowerCase();
+    return text === "1" || text === "true";
+  }
+
+  // Explicit ad flags occasionally use 2 / "2" (or another positive value).
+  function isAdFlag(value) {
+    if (isTruthyFlag(value)) return true;
+    if (typeof value === "number") return value > 0;
+    return /^[1-9][0-9]*$/.test(trimText(value));
   }
 
   function isZeroLike(value) {
@@ -170,8 +183,17 @@
       return true;
     }
     if (typeof value === "string") {
-      var text = value.replace(/^\s+|\s+$/g, "").toLowerCase();
-      return text === "" || text === "false" || text === "null" || text === "undefined" || text === "none";
+      var text = trimText(value).toLowerCase();
+      return (
+        text === "" ||
+        text === "0" ||
+        text === "-1" ||
+        text === "false" ||
+        text === "null" ||
+        text === "undefined" ||
+        text === "none" ||
+        /^[+-]?0+(?:\.0+)?(?:e[+-]?0+)?$/i.test(text)
+      );
     }
     if (Array.isArray(value)) return value.length === 0;
     if (isPlainObject(value)) return Object.keys(value).length === 0;
@@ -230,14 +252,14 @@
     if (depth > 4) return false;
 
     if (
-      isTruthyFlag(item.is_ad) ||
-      isTruthyFlag(item.isAd) ||
-      isTruthyFlag(item.is_advert) ||
-      isTruthyFlag(item.is_advertisement)
+      isAdFlag(item.is_ad) ||
+      isAdFlag(item.isAd) ||
+      isAdFlag(item.is_advert) ||
+      isAdFlag(item.is_advertisement)
     ) {
       return true;
     }
-    if (isTruthyFlag(item.ad_state) || isTruthyFlag(item.AdState)) return true;
+    if (isAdFlag(item.ad_state) || isAdFlag(item.AdState)) return true;
 
     if (hasAdTypeValue(item.ad_type) || hasAdTypeValue(item.adType) || hasAdTypeValue(item.commentAdType)) return true;
     if (hasRealValue(item.ad_id) || hasRealValue(item.adId) || hasRealValue(item.adid)) return true;
@@ -340,20 +362,19 @@
   // Bilibili (app.bilibili.com)
   // ---------------------------------------------------------------------------
 
+  function isBiliSplashPath(p) {
+    return p === "/x/v2/splash" || p === "/x/v2/splash/list" || p === "/x/v2/splash/show";
+  }
+
   function isBiliPath(p) {
-    return (
-      p === "/x/v2/feed/index" ||
-      p.indexOf("/x/v2/feed/index/") === 0 ||
-      p === "/x/v2/splash" ||
-      p.indexOf("/x/v2/splash/") === 0
-    );
+    return p === "/x/v2/feed/index" || isBiliSplashPath(p);
   }
 
   function stripBilibili(obj, p) {
     var data = obj && obj.data;
     if (!isPlainObject(data)) return obj;
 
-    if (p === "/x/v2/splash" || p.indexOf("/x/v2/splash/") === 0) {
+    if (isBiliSplashPath(p)) {
       if (Array.isArray(data.items)) data.items = [];
       if (Array.isArray(data.ads)) data.ads = [];
       if (data.show !== undefined && !isZeroLike(data.show)) data.show = 0;
@@ -368,8 +389,12 @@
     if (Array.isArray(data.feed)) data.feed = filterAdArray(data.feed, isAdObject);
 
     // Newer feed payload: banner_v8.banner_item[] with type=ad.
-    if (isPlainObject(data.banner_v8) && Array.isArray(data.banner_v8.banner_item)) {
-      data.banner_v8.banner_item = filterAdArray(data.banner_v8.banner_item, isAdObject);
+    if (isPlainObject(data.banner_v8)) {
+      if (Array.isArray(data.banner_v8.banner_item)) {
+        data.banner_v8.banner_item = filterAdArray(data.banner_v8.banner_item, isAdObject);
+      } else if (isAdObject(data.banner_v8.banner_item)) {
+        delete data.banner_v8.banner_item;
+      }
     }
     return obj;
   }

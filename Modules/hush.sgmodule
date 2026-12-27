@@ -1,9 +1,9 @@
-#!name=AdBlock Ultimate
-#!desc=本地化去广告：高置信广告域名 + 高德开屏固定回包 + B站/小红书响应脚本（仅 MITM 必要主机；默认不拦推送/归因/统计）
+#!name=Hush
+#!desc=本地化内容清理：高置信推广域名 + 高德开屏固定回包 + B站/小红书响应脚本（仅 MITM 必要主机；默认不拦推送/归因/统计）
 #!author=x-ww
-#!version=1.0.0
-#!date=2026-12-27
-#!category=去广告
+#!version=1.1.0
+#!date=2026-12-28
+#!category=内容清理
 #!homepage=https://github.com/x-ww/Surge
 #!requirement=CORE_VERSION>=20
 
@@ -224,10 +224,10 @@ RULE-SET,https://ruleset.skk.moe/List/ip/reject.conf,REJECT-DROP
 # 关闭某个 App 时注释对应行，并从 [MITM] 删除其主机。
 
 # B 站：首页信息流 + 开屏（cm.bilibili.com 由本地域名规则拦截）
-AdBlock-Bilibili = type=http-response,pattern=^https?://app\.bilibili\.com(?::\d+)?/x/v2/(?:feed/index|splash)(?:[/?]|$),script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/adblock-ultimate.js,requires-body=true,max-size=1048576,timeout=15
+Hush-Bilibili = type=http-response,pattern=^https?://app\.bilibili\.com(?::\d+)?/x/v2/(?:feed/index(?:\?|$)|splash(?:/(?:list|show))?(?:\?|$)),script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/hush.js,requires-body=true,max-size=1048576,timeout=15
 
 # 小红书：开屏配置 + 首页 / 关注 / 搜索 / 笔记组件
-AdBlock-XHS = type=http-response,pattern=^https?://edith\.xiaohongshu\.com(?::\d+)?/api/sns/(?:v\d+/)?(?:system_service/splash_config|homefeed|followfeed|search/notes|note/widgets)(?:\?|$),script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/adblock-ultimate.js,requires-body=true,max-size=1048576,timeout=15
+Hush-XHS = type=http-response,pattern=^https?://edith\.xiaohongshu\.com(?::\d+)?/api/sns/(?:v\d+/)?(?:system_service/splash_config|homefeed|followfeed|search/notes|note/widgets)(?:\?|$),script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/hush.js,requires-body=true,max-size=1048576,timeout=15
 
 [MITM]
 # 仅列出脚本 / Map Local 实际需要的 3 个主机；不全局 MITM，不启用 skip-server-cert-verify。
