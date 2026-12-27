@@ -1,10 +1,11 @@
 (async () => {
   // 数据链路:
-  //   proxycheck.io v3  -> 不指定 IP 时自动查询调用方出口 IP，返回风险分(0-100) + 网络类型 + ASN/ISP/国家
+  //   proxycheck.io v3  -> 无 key 直查自动识别出口 IP；填 key 时先直查拿到出口 IP 再带 key 查一次，
+  //                        返回风险分(0-100) + 网络类型 + ASN/ISP/国家
   //   AbuseIPDB（可选） -> abuseConfidenceScore 反转为信誉分，需要模块参数 abuseipdb_key
   // 全链路失败时回退上次缓存并标 alert。
   const CACHE_KEY = "x-ww.ip-panel.proxycheck";
-  const REQUEST_TIMEOUT = 6; // 秒；最坏 2 次请求共 12s，低于脚本 timeout=30
+  const REQUEST_TIMEOUT = 6; // 秒；最坏 3 次请求共 18s，低于脚本 timeout=30
   const PROXYCHECK_URL = "https://proxycheck.io/v3/";
   const ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check";
   const ARG_KEYS = ["proxycheck_key", "abuseipdb_key"];
@@ -96,10 +97,7 @@
     return null;
   };
 
-  const fetchProxycheck = async (key) => {
-    // 官方客户端直查：不填 IP 时自动查询调用方出口 IP（302 跳转到 /v3/{IP}，Surge 自动跟随）
-    const url = PROXYCHECK_URL + (key ? "?key=" + encodeURIComponent(key) : "");
-    const payload = await requestJson(url);
+  const parseProxycheckPayload = (payload) => {
     const status = String((payload && payload.status) || "").toLowerCase();
     if (status !== "ok" && status !== "warning") {
       const err = new Error(
@@ -119,6 +117,32 @@
       throw err;
     }
     return entry;
+  };
+
+  const isAuthError = (error) => {
+    const status = error && error.status;
+    const message = String((error && error.message) || "");
+    return status === 401 || status === 403 || /denied|invalid api ?key|unauthori[sz]ed/i.test(message);
+  };
+
+  const fetchProxycheck = async (key) => {
+    // 官方直查：不带 key 且不指定 IP 时，proxycheck.io 自动查询调用方出口 IP
+    // （302 跳转到 /v3/{IP}，Surge $httpClient 自动跟随）。
+    // 带 key 的请求官方要求必须显式指定 IP，因此先用无 key 直查拿到出口 IP。
+    const auto = await requestJson(PROXYCHECK_URL);
+    const detected = parseProxycheckPayload(auto);
+    if (!key) return detected;
+
+    const keyedUrl = PROXYCHECK_URL + encodeURI(detected.ip) + "?key=" + encodeURIComponent(key);
+    try {
+      const keyed = await requestJson(keyedUrl);
+      return parseProxycheckPayload(keyed);
+    } catch (error) {
+      // key 无效时明确报错，避免静默退回 100 次/天的无 key 额度
+      if (isAuthError(error)) throw error;
+      // 其他临时错误（超时/5xx 等）直接使用已拿到的无 key 结果
+      return detected;
+    }
   };
 
   const describeProxycheckError = (error) => {
