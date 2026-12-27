@@ -299,7 +299,7 @@
     const rep = await fetchAbuse(geo.ip).catch(() => null);
     if (rep) geo.reputation = rep;
 
-    $persistentStore.write(JSON.stringify({ geo, at: Date.now() }), CACHE_KEY);
+    try { $persistentStore.write(JSON.stringify({ geo, at: Date.now() }), CACHE_KEY); } catch (_) {}
     done(panelTitle(geo), render(geo));
   } catch (_) {
     staleFallback("proxycheck.io 查询失败");
