@@ -1,26 +1,23 @@
 (async () => {
   // 数据链路:
-  //   api64.ipify.org    -> 当前出口 IP（Scamalytics 必须指定要查询的 IP，先取出口）
-  //   Scamalytics v3     -> 官方欺诈分/风险等级 + 网络类型 + 外部黑名单
-  //   AbuseIPDB（可选）  -> 所展示地址的信誉分，需要模块参数 abuseipdb_key
+  //   api64.ipify.org   -> 当前出口 IP（proxycheck.io 与 AbuseIPDB 均需明确指定 IP）
+  //   proxycheck.io v3  -> 风险分(0-100) + 网络类型 + ASN/ISP/国家
+  //   AbuseIPDB（可选） -> abuseConfidenceScore 反转为信誉分，需要模块参数 abuseipdb_key
   // 全链路失败时回退上次缓存并标 alert。
-  const CACHE_KEY = "x-ww.ip-panel.scamalytics";
-  const REQUEST_TIMEOUT = 6; // 秒；最坏 4 次请求共 24s，低于脚本 timeout=30
+  const CACHE_KEY = "x-ww.ip-panel.proxycheck";
+  const REQUEST_TIMEOUT = 6; // 秒；最坏 3 次请求共 18s，低于脚本 timeout=30
   const IPIFY_URL = "https://api64.ipify.org?format=json";
-  const SCAMALYTICS_NODES = [
-    "https://api12.scamalytics.com/v3", // EU
-    "https://api11.scamalytics.com/v3", // US；账号绑定节点不同时自动兜底
-  ];
+  const PROXYCHECK_URL = "https://proxycheck.io/v3/";
   const ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check";
-  const ARG_KEYS = ["scamalytics_username", "scamalytics_key", "abuseipdb_key"];
-  const RISK_LABELS = {
-    low: "低风险",
-    medium: "中风险",
-    high: "高风险",
-    "very high": "极高风险",
+  const ARG_KEYS = ["proxycheck_key", "abuseipdb_key"];
+  const META_KEYS = ["status", "query_time", "message", "blocked"];
+  const NETWORK_TYPES = {
+    Residential: "家宽",
+    Business: "企业专线",
+    Wireless: "移动网络",
+    Hosting: "数据中心",
   };
   const MAX_ISP_LENGTH = 18;
-  const PREMIUM_PLACEHOLDER = /^PREMIUM FIELD/i;
 
   const decode = (value) => {
     try { return decodeURIComponent(value); } catch (_) { return value; }
@@ -30,7 +27,7 @@
   const parseArgs = (raw) => {
     const result = {};
     if (!raw) return result;
-    const splitter = /&(?=(?:scamalytics_username|scamalytics_key|abuseipdb_key)=)/;
+    const splitter = /&(?=(?:proxycheck_key|abuseipdb_key)=)/;
     for (const part of raw.split(splitter)) {
       const eq = part.indexOf("=");
       if (eq <= 0) continue;
@@ -48,8 +45,7 @@
   };
 
   const args = parseArgs(typeof $argument === "string" ? $argument : "");
-  const username = cleanArg(args.scamalytics_username);
-  const apiKey = cleanArg(args.scamalytics_key);
+  const pcKey = cleanArg(args.proxycheck_key);
   const abuseKey = cleanArg(args.abuseipdb_key);
 
   // style 一旦给出,icon / icon-color 会被忽略,所以成功态不传 style
@@ -103,81 +99,72 @@
     return ip;
   };
 
-  const hasScore = (s) => {
-    const raw = s && s.scamalytics_score;
-    if (typeof raw === "number") return Number.isFinite(raw);
-    return typeof raw === "string" && raw.trim() !== "" && Number.isFinite(Number(raw));
-  };
-
-  const scoreOf = (s) => Number(s.scamalytics_score);
-
-  const fetchScamalytics = async (ip) => {
-    let lastError = null;
-    for (const base of SCAMALYTICS_NODES) {
-      const url = `${base}/${encodeURIComponent(username)}`
-        + `?key=${encodeURIComponent(apiKey)}&ip=${encodeURIComponent(ip)}`;
-      try {
-        const payload = await requestJson(url);
-        const s = payload && payload.scamalytics;
-        if (!s || s.status !== "ok" || !hasScore(s)) {
-          const err = new Error((s && typeof s.error === "string" && s.error) || "Scamalytics 返回异常");
-          err.code = "api";
-          throw err;
-        }
-        return payload;
-      } catch (error) {
-        lastError = error;
+  const findEntry = (payload) => {
+    if (!payload || typeof payload !== "object") return null;
+    for (const key of Object.keys(payload)) {
+      if (!META_KEYS.includes(key) && payload[key] && typeof payload[key] === "object") {
+        return payload[key];
       }
     }
-    throw lastError || new Error("Scamalytics 查询失败");
+    return null;
   };
 
-  const describeScamalyticsError = (error) => {
+  const fetchProxycheck = async (ip, key) => {
+    // encodeURI 保留 IPv6 地址中的冒号；key 单独做严格编码
+    const url = PROXYCHECK_URL + encodeURI(ip)
+      + (key ? "?key=" + encodeURIComponent(key) : "");
+    const payload = await requestJson(url);
+    const status = String((payload && payload.status) || "").toLowerCase();
+    if (status !== "ok" && status !== "warning") {
+      const err = new Error(
+        (payload && typeof payload.message === "string" && payload.message)
+        || `proxycheck.io 返回状态 ${status || "未知"}`
+      );
+      err.code = "api";
+      throw err;
+    }
+    const entry = payload[ip] || findEntry(payload);
+    if (!entry || !entry.detections) {
+      const err = new Error("proxycheck.io 响应缺少检测数据");
+      err.code = "parse";
+      throw err;
+    }
+    return entry;
+  };
+
+  const describeProxycheckError = (error) => {
     const status = error && error.status;
     const message = String((error && error.message) || "");
-    if (status === 401 || status === 403 || status === 404 || /unauthori[sz]ed|invalid api ?key/i.test(message)) {
-      return "Scamalytics 认证失败，请检查 username 与 key";
+    if (status === 401 || status === 403 || /denied|invalid api ?key|unauthori[sz]ed/i.test(message)) {
+      return "proxycheck.io 认证失败，请检查 proxycheck_key";
     }
-    if (status === 429 || /excess limit|credits exhausted|quota/i.test(message)) {
-      return "Scamalytics 本月额度已用尽或请求过多";
+    if (status === 429 || /rate limit|limit reached|quota/i.test(message)) {
+      return "proxycheck.io 今日额度已用尽或请求过多";
     }
-    if (status === 400 || /invalid ip/i.test(message)) {
-      return "Scamalytics 请求参数错误";
-    }
-    if (/timeout|timed out|超时/i.test(message)) return "Scamalytics 请求超时";
-    if (typeof status === "number") return `Scamalytics 查询失败（HTTP ${status}）`;
-    return "Scamalytics 查询失败";
+    if (status === 400 || /invalid ip/i.test(message)) return "proxycheck.io 请求参数错误";
+    if (/timeout|timed out|超时/i.test(message)) return "proxycheck.io 请求超时";
+    if (typeof status === "number") return `proxycheck.io 查询失败（HTTP ${status}）`;
+    return "proxycheck.io 查询失败";
   };
 
-  const usableText = (value) => {
-    if (typeof value !== "string") return "";
-    const text = value.trim();
-    return text && !PREMIUM_PLACEHOLDER.test(text) ? text : "";
-  };
+  const usableText = (value) => typeof value === "string" && value.trim() ? value.trim() : "";
 
   // 去掉 ISP 末尾的法律实体后缀，避免面板第一行过长换行
   const shortIsp = (isp) => String(isp || "")
-    .replace(/[\s,]+(?:co\.,?\s*ltd\.?|pte\.?\s*ltd\.?|llc|l\.l\.c\.|inc\.?|incorporated|corp\.?|corporation|ltd\.?|limited|plc|llp|gmbh|ag|s\.?a\.?s\.?|s\.?a\.?|b\.?v\.?|n\.?v\.?|company|co\.?)$/i, "")
+    .replace(/[\s,]+(?:co\.,?\s*ltd\.?|pte\.?\s*ltd\.?|llc|l\.l\.c\.|inc\.?|incorporated|corp\.?|corporation|ltd\.?|limited|plc|llp|gmbh|ag|s\.?a\.?r\.?l\.?|s\.?r\.?l\.?|s\.?a\.?s\.?|s\.?a\.?|b\.?v\.?|n\.?v\.?|company|co\.?)$/i, "")
     .trim();
 
-  const pickIsp = (ip2p, mm, inf) => {
-    const primary = shortIsp(
-      usableText(ip2p.isp_name)
-      || usableText(mm.as_name)
-      || usableText(inf.as_name)
-      || usableText(ip2p.as_name)
-    );
-    if (primary && primary.length <= MAX_ISP_LENGTH) return primary;
-    // 首选 ISP 过长时（如基金会全称），退回较短的组织名
-    const alternatives = [ip2p.as_name, mm.as_name, inf.as_name]
+  const pickIsp = (provider, organisation) => {
+    const candidates = [provider, organisation]
       .map(usableText)
       .filter(Boolean)
       .map(shortIsp)
-      .filter(Boolean)
-      .sort((a, b) => a.length - b.length);
-    return alternatives[0] && (!primary || alternatives[0].length < primary.length)
-      ? alternatives[0]
-      : primary;
+      .filter(Boolean);
+    if (!candidates.length) return "";
+    const primary = candidates[0];
+    if (primary.length <= MAX_ISP_LENGTH) return primary;
+    const shorter = candidates.slice().sort((a, b) => a.length - b.length)[0];
+    return shorter && shorter.length < primary.length ? shorter : primary;
   };
 
   const normalizeAsn = (value) => {
@@ -187,57 +174,52 @@
     return "";
   };
 
-  const pickCountry = (ip2p, mm, inf) => {
-    for (const code of [ip2p.ip_country_code, mm.ip_country_code, inf.ip_country_code]) {
-      if (typeof code === "string" && /^[A-Za-z]{2}$/.test(code)) return code.toUpperCase();
+  const riskOf = (d) => {
+    const raw = d && (d.risk != null ? d.risk : d.risk_score);
+    if (typeof raw === "number" && Number.isFinite(raw)) return Math.round(raw);
+    if (typeof raw === "string" && raw.trim() !== "" && Number.isFinite(Number(raw))) {
+      return Math.round(Number(raw));
     }
-    return "";
+    return null;
   };
 
-  const parseScamalytics = (payload, queriedIp) => {
-    const s = payload.scamalytics || {};
-    const ext = payload.external_datasources || {};
-    const ip2p = ext.ip2proxy_lite || {};
-    const mm = ext.maxmind_geolite2 || {};
-    const inf = ext.ipinfo || {};
-    const firehol = ext.firehol || {};
-    const ipsum = ext.ipsum || {};
-    const spamhaus = ext.spamhaus_drop || {};
-    const x4b = ext.x4bnet || {};
-    const proxy = s.scamalytics_proxy || {};
-    const relayData = ext.apple_icloud_private_relay && ext.apple_icloud_private_relay.data;
+  // 参考 proxycheck.io 官方风险分档位
+  const riskLabel = (score) => {
+    if (typeof score !== "number") return "风险未知";
+    if (score <= 25) return "低风险";
+    if (score <= 50) return "中风险";
+    if (score <= 75) return "高风险";
+    return "极高风险";
+  };
 
-    const isVpn = proxy.is_vpn === true || x4b.is_vpn === true;
-    const isTor = x4b.is_tor === true;
-    const isRelay = proxy.is_apple_icloud_private_relay === true
-      || Boolean(relayData && usableText(relayData.ip_prefix));
-    const isProxy = ip2p.proxy_type === "PUB" || firehol.is_proxy === true;
-    const isDatacenter = proxy.is_datacenter === true || x4b.is_datacenter === true;
+  const parseProxycheck = (entry, queriedIp) => {
+    const net = entry.network || {};
+    const loc = entry.location || {};
+    const d = entry.detections || {};
 
     let type = "常规网络";
-    if (isVpn) type = "VPN";
-    else if (isTor) type = "Tor";
-    else if (isRelay) type = "iCloud中继";
-    else if (isProxy) type = "代理";
-    else if (isDatacenter) type = "数据中心";
+    if (d.proxy === true) type = "代理";
+    else if (d.compromised === true) type = "失陷主机";
+    else if (d.tor === true) type = "Tor";
+    else if (d.vpn === true) type = "VPN";
+    else if (d.scraper === true) type = "爬虫";
+    else if (d.hosting === true) type = "数据中心";
+    else if (d.anonymous === true) type = "匿名网络";
+    else if (typeof net.type === "string" && NETWORK_TYPES[net.type]) type = NETWORK_TYPES[net.type];
 
-    const blacklist = s.is_blacklisted_external === true
-      || ip2p.ip_blacklisted === true
-      || firehol.ip_blacklisted_30 === true
-      || firehol.ip_blacklisted_1day === true
-      || ipsum.ip_blacklisted === true
-      || spamhaus.ip_blacklisted === true;
+    const country = typeof loc.country_code === "string" && /^[A-Za-z]{2}$/.test(loc.country_code)
+      ? loc.country_code.toUpperCase()
+      : "";
+    const risk = riskOf(d);
 
-    const riskRaw = String(s.scamalytics_risk || "").trim().toLowerCase();
     return {
       ip: queriedIp,
-      country_code: pickCountry(ip2p, mm, inf),
-      asn: normalizeAsn(inf.asn) || normalizeAsn(ip2p.asn) || normalizeAsn(mm.asn),
-      isp: pickIsp(ip2p, mm, inf),
+      country_code: country,
+      asn: normalizeAsn(net.asn),
+      isp: pickIsp(net.provider, net.organisation),
       type,
-      blacklist,
-      score: scoreOf(s),
-      risk: RISK_LABELS[riskRaw] || (riskRaw ? riskRaw : "风险未知"),
+      risk,
+      risk_label: riskLabel(risk),
     };
   };
 
@@ -263,14 +245,14 @@
     return f ? `${f} ${geo.ip}` : geo.ip;
   };
 
-  const identityText = (geo) => [geo.asn, geo.isp, geo.type, geo.blacklist && "黑名单"]
+  const identityText = (geo) => [geo.asn, geo.isp, geo.type]
     .filter(Boolean)
     .join(" · ");
 
   const scoreText = (geo) => {
     const parts = [];
-    if (typeof geo.score === "number") parts.push(`欺诈分 ${geo.score}/100`);
-    if (geo.risk) parts.push(geo.risk);
+    if (typeof geo.risk === "number") parts.push(`风险分 ${geo.risk}/100`);
+    if (geo.risk_label) parts.push(geo.risk_label);
     if (geo.reputation) parts.push(`信誉 ${100 - geo.reputation.abuse}`);
     return parts.join(" · ");
   };
@@ -292,10 +274,6 @@
     return done("查询失败", reason, "error");
   };
 
-  if (!username || !apiKey) {
-    return done("需要配置", "请填写 scamalytics_username 和 scamalytics_key", "alert");
-  }
-
   try {
     let callerIp;
     try {
@@ -304,18 +282,18 @@
       return staleFallback("获取出口 IP 失败");
     }
 
-    let payload;
+    let entry;
     try {
-      payload = await fetchScamalytics(callerIp);
+      entry = await fetchProxycheck(callerIp, pcKey);
     } catch (error) {
-      return staleFallback(describeScamalyticsError(error));
+      return staleFallback(describeProxycheckError(error));
     }
 
     let geo;
     try {
-      geo = parseScamalytics(payload, callerIp);
+      geo = parseProxycheck(entry, callerIp);
     } catch (_) {
-      return staleFallback("Scamalytics 返回异常");
+      return staleFallback("proxycheck.io 返回异常");
     }
 
     const rep = await fetchAbuse(geo.ip).catch(() => null);
@@ -324,6 +302,6 @@
     $persistentStore.write(JSON.stringify({ geo, at: Date.now() }), CACHE_KEY);
     done(panelTitle(geo), render(geo));
   } catch (_) {
-    staleFallback("Scamalytics 查询失败");
+    staleFallback("proxycheck.io 查询失败");
   }
 })();

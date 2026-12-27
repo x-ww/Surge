@@ -1,13 +1,13 @@
 #!name=IP Info
-#!desc=Display IP address, network type, fraud score and risk level
+#!desc=Display IP address, network type, risk score and reputation
 #!category=x-ww
 #!author=x-ww
 #!homepage=https://github.com/x-ww/Surge
-#!arguments=scamalytics_username,scamalytics_key,abuseipdb_key
-#!arguments-desc=必填: Scamalytics 免费账号的 username 与 API key（5000 次/月）；可选: AbuseIPDB API key，填入后显示信誉分（1000 次/天）。
+#!arguments=proxycheck_key,abuseipdb_key
+#!arguments-desc=可选: proxycheck.io 免费 API key（不填 100 次/天，填后 1000 次/天）；可选: AbuseIPDB API key（1000 次/天，填入后显示信誉分）。
 
 [Script]
-IP面板 = type=generic,timeout=30,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/ip.js,argument="scamalytics_username={{{scamalytics_username}}}&scamalytics_key={{{scamalytics_key}}}&abuseipdb_key={{{abuseipdb_key}}}"
+IP面板 = type=generic,timeout=30,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/ip.js,argument="proxycheck_key={{{proxycheck_key}}}&abuseipdb_key={{{abuseipdb_key}}}"
 
 [Panel]
 IP面板 = content="等待首次更新…",script-name=IP面板,update-interval=3600
