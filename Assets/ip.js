@@ -1,12 +1,10 @@
 (async () => {
   // 数据链路:
-  //   api64.ipify.org   -> 当前出口 IP（proxycheck.io 与 AbuseIPDB 均需明确指定 IP）
-  //   proxycheck.io v3  -> 风险分(0-100) + 网络类型 + ASN/ISP/国家
+  //   proxycheck.io v3  -> 不指定 IP 时自动查询调用方出口 IP，返回风险分(0-100) + 网络类型 + ASN/ISP/国家
   //   AbuseIPDB（可选） -> abuseConfidenceScore 反转为信誉分，需要模块参数 abuseipdb_key
   // 全链路失败时回退上次缓存并标 alert。
   const CACHE_KEY = "x-ww.ip-panel.proxycheck";
-  const REQUEST_TIMEOUT = 6; // 秒；最坏 3 次请求共 18s，低于脚本 timeout=30
-  const IPIFY_URL = "https://api64.ipify.org?format=json";
+  const REQUEST_TIMEOUT = 6; // 秒；最坏 2 次请求共 12s，低于脚本 timeout=30
   const PROXYCHECK_URL = "https://proxycheck.io/v3/";
   const ABUSEIPDB_URL = "https://api.abuseipdb.com/api/v2/check";
   const ARG_KEYS = ["proxycheck_key", "abuseipdb_key"];
@@ -88,31 +86,19 @@
     || (/^[0-9a-f:.]+$/i.test(value) && value.includes(":"))
   );
 
-  const fetchCallerIp = async () => {
-    const data = await requestJson(IPIFY_URL);
-    const ip = data && typeof data.ip === "string" ? data.ip.trim() : "";
-    if (!isIpLike(ip)) {
-      const err = new Error("IP 回显格式异常");
-      err.code = "parse";
-      throw err;
-    }
-    return ip;
-  };
-
   const findEntry = (payload) => {
     if (!payload || typeof payload !== "object") return null;
     for (const key of Object.keys(payload)) {
-      if (!META_KEYS.includes(key) && payload[key] && typeof payload[key] === "object") {
-        return payload[key];
+      if (!META_KEYS.includes(key) && isIpLike(key) && payload[key] && typeof payload[key] === "object") {
+        return { ip: key, data: payload[key] };
       }
     }
     return null;
   };
 
-  const fetchProxycheck = async (ip, key) => {
-    // encodeURI 保留 IPv6 地址中的冒号；key 单独做严格编码
-    const url = PROXYCHECK_URL + encodeURI(ip)
-      + (key ? "?key=" + encodeURIComponent(key) : "");
+  const fetchProxycheck = async (key) => {
+    // 官方客户端直查：不填 IP 时自动查询调用方出口 IP（302 跳转到 /v3/{IP}，Surge 自动跟随）
+    const url = PROXYCHECK_URL + (key ? "?key=" + encodeURIComponent(key) : "");
     const payload = await requestJson(url);
     const status = String((payload && payload.status) || "").toLowerCase();
     if (status !== "ok" && status !== "warning") {
@@ -123,8 +109,11 @@
       err.code = "api";
       throw err;
     }
-    const entry = payload[ip] || findEntry(payload);
-    if (!entry || !entry.detections) {
+    const ip = payload && typeof payload.ip === "string" ? payload.ip.trim() : "";
+    const entry = (isIpLike(ip) && payload[ip] && payload[ip].detections)
+      ? { ip, data: payload[ip] }
+      : findEntry(payload);
+    if (!entry || !entry.data || !entry.data.detections) {
       const err = new Error("proxycheck.io 响应缺少检测数据");
       err.code = "parse";
       throw err;
@@ -275,23 +264,16 @@
   };
 
   try {
-    let callerIp;
-    try {
-      callerIp = await fetchCallerIp();
-    } catch (_) {
-      return staleFallback("获取出口 IP 失败");
-    }
-
     let entry;
     try {
-      entry = await fetchProxycheck(callerIp, pcKey);
+      entry = await fetchProxycheck(pcKey);
     } catch (error) {
       return staleFallback(describeProxycheckError(error));
     }
 
     let geo;
     try {
-      geo = parseProxycheck(entry, callerIp);
+      geo = parseProxycheck(entry.data, entry.ip);
     } catch (_) {
       return staleFallback("proxycheck.io 返回异常");
     }
