@@ -311,6 +311,7 @@
     const message = errorMessageOf(error);
     if (status === 400 || /invalid ip/i.test(message)) return "proxycheck.io 请求参数错误";
     if (isTimeoutError(error)) return "proxycheck.io 请求超时";
+    if (error && error.code === "parse") return "proxycheck.io 返回异常";
     if (typeof status === "number") return `proxycheck.io 查询失败（HTTP ${status}）`;
     return "proxycheck.io 查询失败";
   };
@@ -320,6 +321,7 @@
     if (/额度|限额|请求过多/.test(text)) return "额度已满";
     if (/认证失败/.test(text)) return "认证失败";
     if (/被拒绝/.test(text)) return "请求被拒绝";
+    if (/返回异常/.test(text)) return "返回异常";
     if (/超时/.test(text)) return "超时";
     if (/参数错误/.test(text)) return "参数错误";
     const httpMatch = /HTTP\s+(\d{3})/.exec(text);
@@ -784,8 +786,10 @@
         if (pcFresh) {
           const rep = abuseKey ? repForDisplay(existing) : null;
           const repNote = (!rep && repBackedOff) ? backoffNote(cache.repBackoff) : "";
-          touchEntry(cache, ip, existing);
-          saveCache(cache);
+          if (cache.order[0] !== ip || cache.lastIp !== ip) {
+            touchEntry(cache, ip, existing);
+            saveCache(cache);
+          }
           return doneOk(panelTitle(existing.geo), render(existing.geo, rep, repNote), existing.geo.risk);
         }
         if (pcBackedOff) {
@@ -863,7 +867,7 @@
       }
 
       // 处理 proxycheck 结果
-      let pcError = null;
+      let pcErrorText = "";
       if (preloadedPcEntry) {
         try {
           nextEntry.geo = parseProxycheck(preloadedPcEntry.data, preloadedPcEntry.ip, preloadedPcEntry.warning);
@@ -874,7 +878,7 @@
           }
           cacheDirty = true;
         } catch (err) {
-          pcError = new Error("proxycheck.io 返回异常");
+          pcErrorText = "proxycheck.io 返回异常";
           logError("proxycheck parse", err);
         }
       } else if (results.pc) {
@@ -889,21 +893,25 @@
             }
             cacheDirty = true;
           } catch (err) {
-            pcError = new Error("proxycheck.io 返回异常");
+            pcErrorText = "proxycheck.io 返回异常";
             logError("proxycheck parse", err);
           }
         } else {
-          pcError = results.pc.reason;
-          const desc = describeProxycheckError(pcError);
+          const pcError = results.pc.reason;
+          pcErrorText = describeProxycheckError(pcError);
           logError("proxycheck", pcError);
-          const pcBo = classifyBackoff(pcError, pcKeyHash, now, desc);
+          const pcBo = classifyBackoff(pcError, pcKeyHash, now, pcErrorText);
           if (pcBo) {
             cache.pcBackoff = pcBo;
             cacheDirty = true;
           }
         }
       } else if (pcBackedOff) {
-        pcError = new Error(cache.pcBackoff.reason || "proxycheck.io 今日额度已用尽或请求过多");
+        pcErrorText = cache.pcBackoff.reason || (
+          cache.pcBackoff.kind === "auth"
+            ? "proxycheck.io 认证失败，请检查 proxycheck_key"
+            : "proxycheck.io 今日额度已用尽或请求过多"
+        );
       }
 
       if (nextEntry.geo && nextEntry.geo.ip) {
@@ -914,8 +922,8 @@
         saveCache(cache);
       }
 
-      if (pcError) {
-        return staleFallback(describeProxycheckError(pcError), cache, ip);
+      if (pcErrorText) {
+        return staleFallback(pcErrorText, cache, ip);
       }
       if (!nextEntry.geo || !nextEntry.geo.ip) {
         return staleFallback("proxycheck.io 查询失败", cache, ip);
