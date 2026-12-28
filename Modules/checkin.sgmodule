@@ -1,11 +1,11 @@
 #!name=每日签到
-#!desc=多站点每日自动签到（每次打开 Surge 触发 + 23:07 兜底；随机目标时刻；自动抓取 Cookie；面板可查看今日目标；需 Surge iOS 5.22+）
+#!desc=多站点手动签到（点击面板刷新即可签到，不自动签到、无定时唤醒；自动抓取 Cookie）
 #!category=x-ww
 #!author=x-ww
 #!homepage=https://github.com/x-ww/Surge
 #!requirement=CORE_VERSION>=20
 #!arguments=v2ex_cookie:-,nodeseek_cookie:-,policy:-,user_agent:-
-#!arguments-desc=默认 "-" 表示留空/自动：Cookie 优先由 Safari 抓取（开启 HTTPS 解密并信任 Surge 证书后，登录访问对应站点一次即可自动保存 Cookie 与 UA）；各 Cookie 参数仅作兜底。可选：policy（指定请求出口策略，留空跟随规则）；user_agent（留空优先用抓取到的 Safari UA）。每次打开 Surge 触发，按当天随机目标时刻签到；23:07 兜底一次；失败下次打开重试，每天最多 3 次；手动运行可立即重试。
+#!arguments-desc=默认 "-" 表示留空/自动：Cookie 优先由 Safari 抓取（开启 HTTPS 解密并信任 Surge 证书后，登录访问对应站点一次即可自动保存 Cookie 与 UA）；各 Cookie 参数仅作兜底。可选：policy（指定请求出口策略，留空跟随规则）；user_agent（留空优先用抓取到的 Safari UA）。不自动签到、无定时唤醒：打开面板点刷新（或长按脚本运行）即可签到，当天已完成的站点会自动跳过。
 
 [Rule]
 # 仅对这 4 个抓取主机降级 QUIC，避免 Safari 走 HTTP/3 绕过 MITM 导致抓不到 Cookie
@@ -15,17 +15,13 @@ AND,((PROTOCOL,QUIC),(DOMAIN,nodeseek.com)),REJECT
 AND,((PROTOCOL,QUIC),(DOMAIN,www.nodeseek.com)),REJECT
 
 [Script]
-# 每次打开 Surge 触发；当天首次触发随机选一个全天目标秒数并保存，到了目标才签到
-每日签到 = type=event,event-name=engine-started,timeout=180,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,argument="{{{v2ex_cookie}}}|||{{{nodeseek_cookie}}}|||{{{policy}}}|||{{{user_agent}}}"
-# 每天 23:07 一次兜底（1 次/天）：忽略随机目标与 3 次上限，当天未签就补签
-每日签到-兜底 = type=cron,cronexp="7 23 * * *",wake-system=true,timeout=180,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,argument="{{{v2ex_cookie}}}|||{{{nodeseek_cookie}}}|||{{{policy}}}|||{{{user_agent}}}"
+# 面板 + 手动签到：点面板刷新（或长按脚本运行）才签到；自动刷新只显示状态，不发请求
+每日签到 = type=generic,timeout=120,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,argument="{{{v2ex_cookie}}}|||{{{nodeseek_cookie}}}|||{{{policy}}}|||{{{user_agent}}}"
 # Safari 登录后访问站点时自动抓取完整 Cookie 与 User-Agent（含 V2EX A2/PB3_SESSION、NodeSeek session/cf_clearance）
 签到Cookie抓取 = type=http-request,pattern=^https?://(?:www\.)?(?:v2ex|nodeseek)\.com(?::\d+)?/,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,timeout=15
-# 只读面板：显示今天两个站点的随机目标时刻与签到状态，不发请求
-签到状态 = type=generic,timeout=5,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js
 
 [Panel]
-签到状态 = title="签到状态",content="读取中…",script-name=签到状态,update-interval=300
+每日签到 = content="点刷新签到",script-name=每日签到,update-interval=300
 
 [MITM]
 # 仅解密用于抓取 Cookie 的两个站点；需在 Surge 中开启 HTTPS 解密并信任证书

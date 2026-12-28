@@ -1,24 +1,15 @@
 /**
- * Checkin — Surge script for V2EX / NodeSeek daily check-in.
+ * Checkin — Surge script for manual multi-site daily check-in.
  *
- * Triggered by Surge's "engine-started" event (whenever you turn Surge on),
- * with one fallback cron wake at 23:07. Both sites are handled concurrently.
- *  - On the first run of each day, a random target second (00:00:00-23:59:59
- *    Asia/Shanghai) is picked with Math.random and persisted.
- *  - Each Surge start before the target exits without any network request.
- *  - The first Surge start at/after the target signs in; on success,
- *    { claimed, day, target, attempts: 0 } is persisted and later starts that
- *    day exit silently without any request.
- *  - A failure persists attempts + 1; a later Surge start the same day retries,
- *    up to 3 attempts per day. Intermediate event failures are silent: a
- *    failure notifies only on manual run, fallback cron, or the 3rd failure.
- *  - Manual runs retry immediately.
- *  - The 23:07 fallback cron (detected via $cronexp) ignores the target and the
- *    3-attempt cap, so the day is still attempted if no Surge start happened
- *    after the random target (e.g. Surge stayed on all day).
- *  - Notifications: at most one aggregated banner per run, status-first titles,
- *    short bodies; missing-cookie notice is sent at most once per day for
- *    automatic runs (manual runs always report).
+ * No scheduled wakeups and no automatic check-in:
+ *  - Information panel: auto refresh only renders today's status (local, read-only).
+ *  - Tapping the panel (Surge passes $trigger === "button") runs check-in for both
+ *    sites concurrently, posts one aggregated notification, and updates the panel.
+ *  - Running the script manually from Surge / Shortcuts also performs check-in.
+ *
+ * State per site is only { claimed: "YYYY-MM-DD" }; once claimed, further taps
+ * skip network requests for that site until the next day (Asia/Shanghai).
+ * A failed site is not claimed and can simply be retried by tapping again.
  *
  * Argument layout (joined by "|||"):
  *   v2ex_cookie ||| nodeseek_cookie ||| policy ||| user_agent
@@ -26,24 +17,21 @@
  * Cookie sources:
  *  1. captured from Safari by the module's http-request script (persisted in
  *     $persistentStore key x-ww.checkin.capture.<svc>, together with Safari's
- *     User-Agent) — preferred, so V2EX PB3_SESSION / NodeSeek cf_clearance stay fresh;
+ *     User-Agent) — preferred;
  *  2. module argument v2ex_cookie / nodeseek_cookie — fallback when capture has
- *     not happened yet (or MITM is disabled; also covers MITM-off manual use).
+ *     not happened yet (or MITM is disabled).
  * Captured User-Agent is used when a captured cookie is selected; user_agent
  * module argument overrides it.
  *
- * Manual trigger (long-press in Surge, Shortcuts, script editor) sets $trigger
- * and skips the target/attempt checks (still respects "claimed today").
- * Cookies must never be placed in this file; only in the local module parameters.
+ * Notifications: at most one aggregated banner per run, status-first titles,
+ * short bodies. Cookies must never be placed in this file.
  */
 
 (function () {
   "use strict";
 
   var ARG_SEP = "|||";
-  var TZ_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Shanghai, matches QingLong
-  var SECONDS_PER_DAY = 24 * 60 * 60;
-  var MAX_ATTEMPTS = 3;
+  var TZ_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Shanghai
   var REQUEST_TIMEOUT = 15; // seconds
   var DEFAULT_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
   var V2EX_BASE = "https://www.v2ex.com";
@@ -52,10 +40,6 @@
   var STORE_KEYS = {
     v2ex: "x-ww.checkin.v2ex",
     nodeseek: "x-ww.checkin.nodeseek",
-  };
-  var MISSING_KEYS = {
-    v2ex: "x-ww.checkin.notice.v2ex",
-    nodeseek: "x-ww.checkin.notice.nodeseek",
   };
   var SERVICE_LABELS = { v2ex: "V2EX", nodeseek: "NodeSeek" };
   var SITE_HOSTS = { v2ex: "v2ex.com", nodeseek: "nodeseek.com" };
@@ -87,12 +71,6 @@
   var nodeseekCookieRaw = argAt(1);
   var policy = argAt(2);
   var userAgentArg = argAt(3);
-
-  // Manual invocations (editor / Shortcuts / long-press) set $trigger; cron
-  // runs get $cronexp, event runs get $event. Only affects an extra local
-  // "already done" notice and whether the fallback cron bypasses target/attempts.
-  var manual = typeof $trigger === "string" && $trigger.length > 0;
-  var fallback = typeof $cronexp !== "undefined" && typeof $event === "undefined";
 
   // ---------- basics ----------
 
@@ -127,15 +105,7 @@
     return {
       day: day,
       compactDay: day.replace(/-/g, ""),
-      secOfDay: d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds(),
     };
-  };
-
-  var fmtTimeOfDay = function (sec) {
-    var h = Math.floor(sec / 3600);
-    var m = Math.floor((sec % 3600) / 60);
-    var s = sec % 60;
-    return pad2(h) + ":" + pad2(m) + ":" + pad2(s);
   };
 
   // ---------- persistent state ----------
@@ -161,19 +131,6 @@
     } catch (err) {
       log("state", "状态写入异常: " + errorText(err));
       return false;
-    }
-  };
-
-  // Missing-cookie notification: at most once per day for automatic runs.
-  var markMissingNotified = function (svc, day) {
-    try {
-      if (typeof $persistentStore === "undefined") return true;
-      var key = MISSING_KEYS[svc];
-      if ($persistentStore.read(key) === day) return false;
-      $persistentStore.write(day, key);
-      return true;
-    } catch (_) {
-      return true;
     }
   };
 
@@ -541,47 +498,12 @@
     return;
   }
 
-  // ---------- status panel (generic script, read-only) ----------
-
-  var panelLine = function (label, state, now) {
-    if (state && state.claimed === now.day) {
-      var targetText = typeof state.target === "number" && isFinite(state.target)
-        ? "目标 " + fmtTimeOfDay(state.target) + " · "
-        : "";
-      return label + "：" + targetText + "已签到";
-    }
-    if (!state || state.day !== now.day || typeof state.target !== "number" || !isFinite(state.target)) {
-      return label + "：待下次打开 Surge 随机";
-    }
-    var attempts = Number(state.attempts || 0);
-    var status;
-    if (attempts >= MAX_ATTEMPTS) status = "已失败 " + attempts + " 次，今日不再自动重试";
-    else if (now.secOfDay < state.target) status = "未到目标时刻";
-    else status = attempts > 0 ? "已失败 " + attempts + " 次，下次打开 Surge 重试" : "已过目标，下次打开 Surge 签到";
-    return label + "：" + fmtTimeOfDay(state.target) + " · " + status;
-  };
-
-  var showPanel = function () {
-    var now = cnNow();
-    $done({
-      title: "签到状态",
-      content: panelLine("V2EX", loadState(STORE_KEYS.v2ex), now) + "\n" +
-        panelLine("NodeSeek", loadState(STORE_KEYS.nodeseek), now),
-    });
-  };
-
-  if (typeof $input !== "undefined" && $input && $input.purpose === "panel") {
-    showPanel();
-    return;
-  }
-
-  // ---------- runner ----------
+  // ---------- check-in runner ----------
 
   var runService = async function (svc) {
     var isV2ex = svc === "v2ex";
     var rawCookie = isV2ex ? v2exCookieRaw : nodeseekCookieRaw;
     var key = STORE_KEYS[svc];
-    var action = isV2ex ? "领取" : "签到";
     var now = cnNow();
 
     var captured = loadCapture(svc);
@@ -608,8 +530,7 @@
         ? cookieError
         : "尚未抓取到登录状态，请用 Safari 登录访问一次 " + SITE_HOSTS[svc];
       log(svc, missing);
-      var firstMissingToday = markMissingNotified(svc, now.day);
-      return { svc: svc, type: manual || firstMissingToday ? "missing" : "silent", detail: missing };
+      return { svc: svc, type: "missing", detail: missing };
     }
 
     // Keep the UA paired with the captured cookie so NodeSeek's cf_clearance
@@ -618,32 +539,8 @@
 
     var state = loadState(key);
     if (state.claimed === now.day) {
-      var alreadyLocal = "今日已" + action + "（本地记录 " + now.day + "）";
-      log(svc, alreadyLocal);
-      return manual
-        ? { svc: svc, type: "claimed", detail: "今日已完成" }
-        : { svc: svc, type: "silent" };
-    }
-
-    if (state.day !== now.day || typeof state.target !== "number" || !isFinite(state.target) ||
-        state.target < 0 || state.target >= SECONDS_PER_DAY || Math.floor(state.target) !== state.target) {
-      state = {
-        day: now.day,
-        target: Math.floor(Math.random() * SECONDS_PER_DAY),
-        attempts: 0,
-      };
-      saveState(key, state);
-    }
-
-    if (!manual && !fallback) {
-      if (now.secOfDay < state.target) {
-        log(svc, "今日随机目标 " + fmtTimeOfDay(state.target) + "，当前 " + fmtTimeOfDay(now.secOfDay) + " 未到，跳过（不请求接口）");
-        return { svc: svc, type: "silent" };
-      }
-      if (Number(state.attempts || 0) >= MAX_ATTEMPTS) {
-        log(svc, "今日已失败 " + state.attempts + " 次，停止重试");
-        return { svc: svc, type: "silent" };
-      }
+      log(svc, "今日已完成");
+      return { svc: svc, type: "claimed", detail: "今日已完成" };
     }
 
     var result;
@@ -652,36 +549,42 @@
         ? await v2exCheckin(cookieInfo.map, now.compactDay, ua)
         : await nodeseekCheckin(cookieInfo.map, ua);
     } catch (err) {
-      result = { ok: false, message: "脚本异常: " + errorText(err) };
+      log(svc, "脚本异常: " + errorText(err));
+      result = { ok: false, message: "脚本异常，请查看 Surge 日志" };
     }
 
     if (result.ok) {
-      state.claimed = now.day;
-      state.attempts = 0;
-      saveState(key, state);
-      var successDetail = result.detail || "今日已完成";
-      log(svc, "今日已" + action + "：" + successDetail);
-      return { svc: svc, type: result.already ? "already" : "success", detail: successDetail };
+      saveState(key, { claimed: now.day });
+      var detail = result.detail || "今日已完成";
+      log(svc, "今日已完成：" + detail);
+      return { svc: svc, type: result.already ? "already" : "success", detail: detail };
     }
 
-    var attemptsNow = Number(state.attempts || 0) + 1;
-    state.attempts = attemptsNow;
-    saveState(key, state);
-    var canAutoRetry = !fallback && attemptsNow < MAX_ATTEMPTS;
-    log(svc, result.message + "（今日第 " + attemptsNow + " 次失败" +
-      (canAutoRetry ? "，下次打开 Surge 时自动重试" : "，今日不再自动重试") + "）");
-    var shouldNotifyFailure = manual || fallback || attemptsNow >= MAX_ATTEMPTS;
-    return shouldNotifyFailure
-      ? { svc: svc, type: "failed", detail: result.message }
-      : { svc: svc, type: "silent" };
+    log(svc, result.message);
+    return { svc: svc, type: "failed", detail: result.message };
   };
+
+  var safeRun = async function (svc) {
+    try {
+      return await runService(svc);
+    } catch (err) {
+      log(svc, "脚本异常: " + errorText(err));
+      return { svc: svc, type: "failed", detail: "脚本异常，请查看 Surge 日志" };
+    }
+  };
+
+  var runCheckins = async function () {
+    return Promise.all([safeRun("v2ex"), safeRun("nodeseek")]);
+  };
+
+  // ---------- notifications ----------
 
   var isOkOutcome = function (o) {
     return o.type === "success" || o.type === "already" || o.type === "claimed";
   };
 
   // One notification per run: aggregate both sites, use status-first titles,
-  // keep bodies short, and avoid technical "local record" wording.
+  // keep bodies short.
   var notifyOutcomes = function (outcomes) {
     var list = [];
     for (var i = 0; i < outcomes.length; i += 1) {
@@ -734,25 +637,53 @@
     postNotification(title, content);
   };
 
-  var safeRun = async function (svc) {
-    try {
-      return await runService(svc);
-    } catch (err) {
-      log(svc, "脚本异常: " + errorText(err));
-      return { svc: svc, type: "failed", detail: "脚本异常，请查看 Surge 日志" };
-    }
+  // ---------- panel / manual entry ----------
+
+  var statusLine = function (svc, state, day) {
+    return SERVICE_LABELS[svc] + "：" + (state && state.claimed === day ? "已完成" : "未签到");
   };
 
-  var main = async function () {
-    var outcomes = await Promise.all([safeRun("v2ex"), safeRun("nodeseek")]);
+  var showStatusPanel = function () {
+    var now = cnNow();
+    $done({
+      title: "",
+      content: statusLine("v2ex", loadState(STORE_KEYS.v2ex), now.day) + "\n" +
+        statusLine("nodeseek", loadState(STORE_KEYS.nodeseek), now.day),
+    });
+  };
+
+  var showOutcomePanel = function (outcomes) {
+    var lines = [];
+    for (var i = 0; i < outcomes.length; i += 1) {
+      lines.push(SERVICE_LABELS[outcomes[i].svc] + "：" + (outcomes[i].detail || "未完成"));
+    }
+    $done({ title: "", content: lines.join("\n") });
+  };
+
+  var isPanel = typeof $input !== "undefined" && $input && $input.purpose === "panel";
+
+  if (isPanel) {
+    if ($trigger === "button") {
+      // Tapping the panel performs the check-in; auto refresh stays read-only.
+      runCheckins().then(function (outcomes) {
+        notifyOutcomes(outcomes);
+        showOutcomePanel(outcomes);
+      }, function (err) {
+        log("main", errorText(err));
+        $done({ title: "", content: "V2EX：未完成\nNodeSeek：未完成" });
+      });
+    } else {
+      showStatusPanel();
+    }
+    return;
+  }
+
+  // Manual invocation from script list / Shortcuts / editor.
+  runCheckins().then(function (outcomes) {
     notifyOutcomes(outcomes);
-  };
-
-  main().then(
-    function () { $done(); },
-    function (err) {
-      log("main", errorText(err));
-      try { $done(); } catch (_) {}
-    }
-  );
+    $done();
+  }, function (err) {
+    log("main", errorText(err));
+    try { $done(); } catch (_) {}
+  });
 })();
