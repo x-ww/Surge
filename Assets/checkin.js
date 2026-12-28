@@ -1,8 +1,8 @@
 /**
  * Checkin — Surge script for V2EX / NodeSeek daily check-in.
  *
- * Runs on Surge's "engine-started" event (i.e. whenever you turn Surge on), so
- * there are ZERO scheduled cron wakeups. Both sites are handled concurrently.
+ * Triggered by Surge's "engine-started" event (whenever you turn Surge on),
+ * with one fallback cron wake at 23:07. Both sites are handled concurrently.
  *  - On the first run of each day, a random target second (00:00:00-23:59:59
  *    Asia/Shanghai) is picked with Math.random and persisted.
  *  - Each Surge start before the target exits without any network request.
@@ -11,6 +11,9 @@
  *    day exit silently without any request.
  *  - A failure notifies and attempts + 1 is persisted; a later Surge start the
  *    same day retries, up to 3 attempts per day. Manual runs retry immediately.
+ *  - The 23:07 fallback cron (detected via $cronexp) ignores the target and the
+ *    3-attempt cap, so the day is still attempted if no Surge start happened
+ *    after the random target (e.g. Surge stayed on all day).
  *
  * Argument layout (joined by "|||"):
  *   v2ex_cookie ||| nodeseek_cookie ||| policy ||| user_agent
@@ -75,8 +78,10 @@
   var userAgentArg = argAt(3);
 
   // Manual invocations (editor / Shortcuts / long-press) set $trigger; cron
-  // timer and event runs do not. Only affects an extra local "already done" notice.
+  // runs get $cronexp, event runs get $event. Only affects an extra local
+  // "already done" notice and whether the fallback cron bypasses target/attempts.
   var manual = typeof $trigger === "string" && $trigger.length > 0;
+  var fallback = typeof $cronexp !== "undefined" && typeof $event === "undefined";
 
   // ---------- basics ----------
 
@@ -563,7 +568,7 @@
       saveState(key, state);
     }
 
-    if (!manual) {
+    if (!manual && !fallback) {
       if (now.secOfDay < state.target) {
         log(svc, "今日随机目标 " + fmtTimeOfDay(state.target) + "，当前 " + fmtTimeOfDay(now.secOfDay) + " 未到，跳过（不请求接口）");
         return;
@@ -595,8 +600,9 @@
     var attemptsNow = Number(state.attempts || 0) + 1;
     state.attempts = attemptsNow;
     saveState(key, state);
+    var canAutoRetry = !fallback && attemptsNow < MAX_ATTEMPTS;
     var failMessage = result.message + "（今日第 " + attemptsNow + " 次失败" +
-      (attemptsNow >= MAX_ATTEMPTS ? "，今日不再自动重试，可手动运行重试" : "，下次打开 Surge 时自动重试") + "）";
+      (canAutoRetry ? "，下次打开 Surge 时自动重试" : "，今日不再自动重试，可手动运行重试") + "）";
     log(svc, failMessage);
     notify(svc, failMessage);
   };
