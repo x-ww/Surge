@@ -12,6 +12,15 @@
  * Argument layout (joined by "|||"):
  *   v2ex_cookie ||| nodeseek_cookie ||| v2ex_window ||| nodeseek_window ||| policy ||| user_agent
  *
+ * Cookie sources:
+ *  1. captured from Safari by the module's http-request script (persisted in
+ *     $persistentStore key x-ww.checkin.capture.<svc>, together with Safari's
+ *     User-Agent) — preferred, so V2EX PB3_SESSION / NodeSeek cf_clearance stay fresh;
+ *  2. module argument v2ex_cookie / nodeseek_cookie — fallback when capture has
+ *     not happened yet (or MITM is disabled).
+ * Captured User-Agent is used when a captured cookie is selected; user_agent
+ * module argument overrides it.
+ *
  * Manual trigger (long-press in Surge, Shortcuts, script editor) sets $trigger and
  * behaves like V2EX_FORCE=1 in the QingLong scripts: skips the target-time check
  * and jitter. It still respects the local "claimed today" state.
@@ -37,6 +46,10 @@
     v2ex: "x-ww.checkin.v2ex",
     nodeseek: "x-ww.checkin.nodeseek",
   };
+  var CAPTURE_KEYS = {
+    v2ex: "x-ww.checkin.capture.v2ex",
+    nodeseek: "x-ww.checkin.capture.nodeseek",
+  };
 
   var hasOwn = Object.prototype.hasOwnProperty;
 
@@ -46,9 +59,9 @@
     if (typeof value !== "string") return "";
     var text = value.trim();
     if (!text) return "";
-    // Unresolved module placeholders can be left literally by Surge when a
-    // parameter was never configured; treat them as empty.
-    if (/^\{\{\{[^}]+\}\}\}$/.test(text)) return "";
+    // Module argument default "-" means unset; Surge may also leave an
+    // unresolved placeholder literally when a parameter was never configured.
+    if (text === "-" || /^\{\{\{[^}]+\}\}\}$/.test(text)) return "";
     return text;
   };
 
@@ -62,7 +75,7 @@
   var v2exWindowRaw = argAt(2);
   var nodeseekWindowRaw = argAt(3);
   var policy = argAt(4);
-  var userAgent = argAt(5) || DEFAULT_UA;
+  var userAgentArg = argAt(5);
 
   // Manual invocations (editor / Shortcuts / long-press) set $trigger; cron
   // timer runs do not. Treat manual runs as force for easy testing.
@@ -322,9 +335,9 @@
 
   // ---------- V2EX ----------
 
-  var v2exHeaders = function (map, referer) {
+  var v2exHeaders = function (map, referer, ua) {
     var headers = {
-      "User-Agent": userAgent,
+      "User-Agent": ua,
       "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       "Accept-Language": "zh-CN,zh-Hans;q=0.9",
       "Sec-Fetch-Dest": "document",
@@ -337,8 +350,8 @@
     return headers;
   };
 
-  var v2exCheckin = async function (map, compactDay) {
-    var page = await httpRequest("v2ex", "GET", V2EX_BASE + "/mission/daily", v2exHeaders(map));
+  var v2exCheckin = async function (map, compactDay, ua) {
+    var page = await httpRequest("v2ex", "GET", V2EX_BASE + "/mission/daily", v2exHeaders(map, null, ua));
     absorbSetCookie(map, page.headers);
 
     if (page.error) return { ok: false, message: "任务页网络请求异常: " + page.error };
@@ -365,7 +378,7 @@
       "v2ex",
       "GET",
       V2EX_BASE + "/mission/daily/redeem?once=" + match[1],
-      v2exHeaders(map, V2EX_BASE + "/mission/daily")
+      v2exHeaders(map, V2EX_BASE + "/mission/daily", ua)
     );
     absorbSetCookie(map, redeem.headers);
 
@@ -391,7 +404,7 @@
       "v2ex",
       "GET",
       V2EX_BASE + "/balance",
-      v2exHeaders(map, V2EX_BASE + "/mission/daily")
+      v2exHeaders(map, V2EX_BASE + "/mission/daily", ua)
     );
     absorbSetCookie(map, balance.headers);
     var balanceMatch = new RegExp(compactDay + " 的每日登录奖励\\s*(\\d+)\\s*铜币").exec(balance.body || "");
@@ -404,9 +417,9 @@
 
   // ---------- NodeSeek ----------
 
-  var nodeseekHeaders = function (map) {
+  var nodeseekHeaders = function (map, ua) {
     return {
-      "User-Agent": userAgent,
+      "User-Agent": ua,
       "Accept": "application/json, text/plain, */*",
       "Accept-Language": "zh-CN,zh-Hans;q=0.9",
       "Referer": NODESEEK_BASE + "/",
@@ -416,12 +429,12 @@
     };
   };
 
-  var nodeseekCheckin = async function (map) {
+  var nodeseekCheckin = async function (map, ua) {
     var res = await httpRequest(
       "nodeseek",
       "POST",
       NODESEEK_BASE + "/api/attendance?random=true",
-      nodeseekHeaders(map)
+      nodeseekHeaders(map, ua)
     );
 
     if (res.error) return { ok: false, message: "请求异常: " + res.error };
@@ -475,19 +488,40 @@
     var now = cnNow();
     var day = now.day;
 
-    if (!rawCookie) {
-      var missing = "未配置 " + (isV2ex ? "v2ex_cookie" : "nodeseek_cookie") + "，跳过";
+    var captured = loadCapture(svc);
+
+    // Prefer the cookie captured from Safari (fresh cf_clearance/PB3_SESSION);
+    // module parameters remain as a manual fallback.
+    var sources = [];
+    if (captured && captured.cookie) sources.push(captured.cookie);
+    if (rawCookie) sources.push(rawCookie);
+
+    var cookieInfo = null;
+    var chosenCookie = "";
+    var chosenFromCapture = false;
+    var cookieError = "";
+    for (var s = 0; s < sources.length; s += 1) {
+      var candidate = normalizeCookie(sources[s], svc);
+      if (!candidate.error) {
+        cookieInfo = candidate;
+        chosenCookie = sources[s];
+        chosenFromCapture = Boolean(captured && captured.cookie && sources[s] === captured.cookie);
+        break;
+      }
+      cookieError = candidate.error;
+    }
+    if (!cookieInfo) {
+      var missing = sources.length
+        ? cookieError
+        : "未配置 " + (isV2ex ? "v2ex_cookie" : "nodeseek_cookie") + "，且尚未从 Safari 抓取到 Cookie，跳过";
       log(svc, missing);
       if (force) notify(svc, missing);
       return;
     }
 
-    var cookieInfo = normalizeCookie(rawCookie, svc);
-    if (cookieInfo.error) {
-      log(svc, cookieInfo.error);
-      if (force) notify(svc, cookieInfo.error);
-      return;
-    }
+    // Keep the UA paired with the captured cookie so NodeSeek's cf_clearance
+    // (bound to IP + UA) and V2EX fingerprint checks still match Safari.
+    var ua = userAgentArg || (chosenFromCapture && captured && captured.ua) || DEFAULT_UA;
 
     var parsedWindow = parseWindow(windowRaw);
     if (parsedWindow.error) {
@@ -515,7 +549,7 @@
       var prevClaimed = state.claimed;
       state = {
         day: day,
-        target: targetMinute(day, rawCookie, parsedWindow.start, parsedWindow.end),
+        target: targetMinute(day, chosenCookie, parsedWindow.start, parsedWindow.end),
         attempts: 0,
         attemptsDay: day,
         window: parsedWindow.text,
@@ -569,8 +603,8 @@
     var result;
     try {
       result = isV2ex
-        ? await v2exCheckin(cookieInfo.map, now2.compactDay)
-        : await nodeseekCheckin(cookieInfo.map);
+        ? await v2exCheckin(cookieInfo.map, now2.compactDay, ua)
+        : await nodeseekCheckin(cookieInfo.map, ua);
     } catch (err) {
       result = { ok: false, message: "脚本异常: " + errorText(err) };
     }
@@ -606,6 +640,91 @@
       notify(svc, message);
     }
   };
+
+  // ---------- Safari cookie capture (http-request script) ----------
+
+  var getHeader = function (headers, name) {
+    if (!headers || typeof headers !== "object") return "";
+    var target = name.toLowerCase();
+    for (var key in headers) {
+      if (hasOwn.call(headers, key) && key.toLowerCase() === target) {
+        var value = headers[key];
+        return value == null ? "" : String(value);
+      }
+    }
+    return "";
+  };
+
+  var loadCapture = function (svc) {
+    try {
+      if (typeof $persistentStore === "undefined") return null;
+      var raw = $persistentStore.read(CAPTURE_KEYS[svc]);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || typeof parsed.cookie !== "string" || !parsed.cookie) {
+        return null;
+      }
+      return {
+        cookie: parsed.cookie,
+        ua: typeof parsed.ua === "string" ? parsed.ua : "",
+        at: typeof parsed.at === "number" ? parsed.at : 0,
+      };
+    } catch (_) {
+      return null;
+    }
+  };
+
+  var saveCapture = function (svc, data) {
+    try {
+      if (typeof $persistentStore === "undefined") return false;
+      var ok = $persistentStore.write(JSON.stringify(data), CAPTURE_KEYS[svc]);
+      if (ok === false) log("capture", svc + " 捕获状态写入失败");
+      return ok !== false;
+    } catch (err) {
+      log("capture", "捕获状态写入异常: " + errorText(err));
+      return false;
+    }
+  };
+
+  var captureRequest = function (request) {
+    try {
+      if (!request || typeof request.url !== "string") return;
+      var hostMatch = /^https?:\/\/([^\/:?#]+)/i.exec(request.url);
+      if (!hostMatch) return;
+      var host = hostMatch[1].toLowerCase();
+      var svc = "";
+      if (/(?:^|\.)v2ex\.com$/.test(host)) svc = "v2ex";
+      else if (/(?:^|\.)nodeseek\.com$/.test(host)) svc = "nodeseek";
+      if (!svc) return;
+
+      var headers = request.headers && typeof request.headers === "object" ? request.headers : {};
+      var cookie = cleanArg(getHeader(headers, "cookie"));
+      if (!cookie) return;
+      var map = parseCookieMap(cookie);
+      // Never overwrite a logged-in cookie with an anonymous browsing cookie.
+      if (svc === "v2ex" && !map.A2) return;
+      if (svc === "nodeseek" && !map.session) return;
+
+      var normalized = cookieHeader(map);
+      var ua = getHeader(headers, "user-agent");
+      var prev = loadCapture(svc);
+      if (prev && prev.cookie === normalized && prev.ua === ua) return;
+
+      if (saveCapture(svc, { cookie: normalized, ua: ua, at: Date.now() })) {
+        log("capture", svc + " cookie updated");
+      }
+    } catch (err) {
+      log("capture", "捕获异常: " + errorText(err));
+    }
+  };
+
+  // When this same script is loaded as http-request, Surge provides $request
+  // and expects a pass-through $done({}); it must never run the cron logic.
+  if (typeof $request !== "undefined" && $request) {
+    captureRequest($request);
+    $done({});
+    return;
+  }
 
   Promise.all([safeRun("v2ex"), safeRun("nodeseek")]).then(
     function () { $done(); },
