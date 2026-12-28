@@ -5,12 +5,19 @@
 #!homepage=https://github.com/x-ww/Surge
 #!requirement=CORE_VERSION>=20
 #!arguments=v2ex_cookie:-,nodeseek_cookie:-,v2ex_window:-,nodeseek_window:-,policy:-,user_agent:-
-#!arguments-desc=默认 "-" 表示留空/自动：Cookie 优先自动抓取——开启 HTTPS 解密并信任 Surge 证书后，用 Safari 登录访问一次 v2ex.com / nodeseek.com 即自动保存完整 Cookie 与 UA，无需填写。v2ex_cookie（可只填 A2 值或完整 Cookie）与 nodeseek_cookie（必须含 session 的完整 Cookie）仅作兜底/手动覆盖。可选：v2ex_window / nodeseek_window（留空默认 08:00-17:50）；policy（指定请求出口的策略/策略组名，留空跟随规则，建议与 Safari 走同一出口以匹配 cf_clearance）；user_agent（留空时优先用抓取到的 Safari UA，无抓取则用 macOS Safari UA）。
+#!arguments-desc=默认 "-" 表示留空/自动：Cookie 优先自动抓取——开启 HTTPS 解密并信任 Surge 证书后，用 Safari 登录访问一次 v2ex.com / nodeseek.com 即自动保存完整 Cookie 与 UA，无需填写。v2ex_cookie（可只填 A2 值或完整 Cookie）与 nodeseek_cookie（必须含 session 的完整 Cookie）只在尚未抓取到有效 Cookie 时作为兜底（抓取到的 Cookie 始终优先）。可选：v2ex_window / nodeseek_window（需在 08:00-17:50 内，与模块 cron 一致；留空用 08:00-17:50）；policy（指定请求出口的策略/策略组名，留空跟随规则，建议与 Safari 走同一出口以匹配 cf_clearance）；user_agent（留空时优先用抓取到的 Safari UA，无抓取则用 macOS Safari UA）。
+
+[Rule]
+# 仅对这 4 个抓取主机降级 QUIC，避免 Safari 走 HTTP/3 绕过 MITM 导致抓不到 Cookie
+AND,((PROTOCOL,QUIC),(DOMAIN,v2ex.com)),REJECT
+AND,((PROTOCOL,QUIC),(DOMAIN,www.v2ex.com)),REJECT
+AND,((PROTOCOL,QUIC),(DOMAIN,nodeseek.com)),REJECT
+AND,((PROTOCOL,QUIC),(DOMAIN,www.nodeseek.com)),REJECT
 
 [Script]
 每日签到 = type=cron,cronexp="*/10 8-17 * * *",wake-system=true,timeout=180,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,argument="{{{v2ex_cookie}}}|||{{{nodeseek_cookie}}}|||{{{v2ex_window}}}|||{{{nodeseek_window}}}|||{{{policy}}}|||{{{user_agent}}}"
 # Safari 登录后访问站点时自动抓取完整 Cookie 与 User-Agent（含 V2EX A2/PB3_SESSION、NodeSeek session/cf_clearance）
-签到Cookie抓取 = type=http-request,pattern=^https?://(?:www\.)?(?:v2ex|nodeseek)\.com(?::\d+)?/,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,timeout=5
+签到Cookie抓取 = type=http-request,pattern=^https?://(?:www\.)?(?:v2ex|nodeseek)\.com(?::\d+)?/,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,timeout=15
 
 [MITM]
 # 仅解密用于抓取 Cookie 的两个站点；需在 Surge 中开启 HTTPS 解密并信任证书

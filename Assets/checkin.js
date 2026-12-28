@@ -33,6 +33,9 @@
   var ARG_SEP = "|||";
   var TZ_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Shanghai, matches QingLong
   var DEFAULT_WINDOW = "08:00-17:50";
+  // Must match the module's cron expression "*/10 8-17 * * *".
+  var SCHEDULE_START = 8 * 60;
+  var SCHEDULE_END = 17 * 60 + 50;
   var MAX_ATTEMPTS = 3;
   var RETRY_MINUTES = 20;
   var REQUEST_TIMEOUT = 15; // seconds
@@ -114,7 +117,6 @@
     var d = new Date(epoch + TZ_OFFSET_MS);
     var day = d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
     return {
-      epoch: epoch,
       sec: Math.floor(epoch / 1000),
       day: day,
       compactDay: day.replace(/-/g, ""),
@@ -150,6 +152,9 @@
     var end = Number(m[3]) * 60 + em;
     if (sm >= 60 || em >= 60 || start < 0 || end > 1440 || start >= end) {
       return { error: "时间窗口不合法（结束时刻必须晚于开始时刻）：" + text };
+    }
+    if (start < SCHEDULE_START || end > SCHEDULE_END) {
+      return { error: "时间窗口需落在 08:00-17:50 内（与模块 cron 一致）：" + text };
     }
     return { start: start, end: end, text: fmtMinute(start) + "-" + fmtMinute(end) };
   };
@@ -479,7 +484,6 @@
 
   var runService = async function (svc) {
     var isV2ex = svc === "v2ex";
-    var title = isV2ex ? "V2EX" : "NodeSeek";
     var rawCookie = isV2ex ? v2exCookieRaw : nodeseekCookieRaw;
     var windowRaw = isV2ex ? v2exWindowRaw : nodeseekWindowRaw;
     var key = STORE_KEYS[svc];
@@ -622,7 +626,7 @@
     var attemptsNow = (fresh.attemptsDay === now2.day ? Number(fresh.attempts || 0) : 0) + 1;
     fresh.attempts = attemptsNow;
     fresh.attemptsDay = now2.day;
-    fresh.lastAttempt = now2.sec;
+    fresh.lastAttempt = Math.floor(Date.now() / 1000);
     saveState(key, fresh);
 
     var failMessage = result.message + "（今日第 " + attemptsNow + " 次" +
@@ -708,6 +712,9 @@
       var normalized = cookieHeader(map);
       var ua = getHeader(headers, "user-agent");
       var prev = loadCapture(svc);
+      // Some requests may omit UA; keep the last known Safari UA instead of
+      // overwriting it with an empty value (which would break cf_clearance).
+      if (!ua && prev && prev.ua) ua = prev.ua;
       if (prev && prev.cookie === normalized && prev.ua === ua) return;
 
       if (saveCapture(svc, { cookie: normalized, ua: ua, at: Date.now() })) {
