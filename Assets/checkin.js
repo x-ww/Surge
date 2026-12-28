@@ -1,16 +1,16 @@
 /**
  * Checkin — Surge script for V2EX / NodeSeek daily check-in.
  *
- * The module wakes this script at 5 fixed slots per day
- * (09:07, 11:07, 13:07, 15:07, 17:07). Both sites are handled concurrently.
- *  - On the first run of each day, a random target slot (at or after the current
- *    slot) is picked with Math.random and persisted in $persistentStore.
- *  - Runs before the target slot exit without any network request.
- *  - On success, { claimed, day, target, attempts: 0 } is persisted; later runs
- *    that day exit silently without any request.
- *  - On failure, attempts + 1 is persisted and the next slot retries; at most
- *    3 attempts per day. A failure notifies and leaves the day unclaimed, so a
- *    manual run can retry immediately.
+ * Runs on Surge's "engine-started" event (i.e. whenever you turn Surge on), so
+ * there are ZERO scheduled cron wakeups. Both sites are handled concurrently.
+ *  - On the first run of each day, a random target second (00:00:00-23:59:59
+ *    Asia/Shanghai) is picked with Math.random and persisted.
+ *  - Each Surge start before the target exits without any network request.
+ *  - The first Surge start at/after the target signs in; on success,
+ *    { claimed, day, target, attempts: 0 } is persisted and later starts that
+ *    day exit silently without any request.
+ *  - A failure notifies and attempts + 1 is persisted; a later Surge start the
+ *    same day retries, up to 3 attempts per day. Manual runs retry immediately.
  *
  * Argument layout (joined by "|||"):
  *   v2ex_cookie ||| nodeseek_cookie ||| policy ||| user_agent
@@ -25,7 +25,7 @@
  * module argument overrides it.
  *
  * Manual trigger (long-press in Surge, Shortcuts, script editor) sets $trigger
- * and skips the slot/attempt checks (still respects "claimed today").
+ * and skips the target/attempt checks (still respects "claimed today").
  * Cookies must never be placed in this file; only in the local module parameters.
  */
 
@@ -34,9 +34,7 @@
 
   var ARG_SEP = "|||";
   var TZ_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Shanghai, matches QingLong
-  // Must match the module's cron expression "7 9,11,13,15,17 * * *".
-  var SLOT_HOURS = [9, 11, 13, 15, 17];
-  var SLOT_MINUTE = 7;
+  var SECONDS_PER_DAY = 24 * 60 * 60;
   var MAX_ATTEMPTS = 3;
   var REQUEST_TIMEOUT = 15; // seconds
   var DEFAULT_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
@@ -114,16 +112,15 @@
     return {
       day: day,
       compactDay: day.replace(/-/g, ""),
-      minute: d.getUTCHours() * 60 + d.getUTCMinutes(),
+      secOfDay: d.getUTCHours() * 3600 + d.getUTCMinutes() * 60 + d.getUTCSeconds(),
     };
   };
 
-  var fmtSlot = function (slotIndex) {
-    return pad2(SLOT_HOURS[slotIndex]) + ":" + pad2(SLOT_MINUTE);
-  };
-
-  var randomInt = function (low, high) {
-    return low + Math.floor(Math.random() * (high - low + 1));
+  var fmtTimeOfDay = function (sec) {
+    var h = Math.floor(sec / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    var s = sec % 60;
+    return pad2(h) + ":" + pad2(m) + ":" + pad2(s);
   };
 
   // ---------- persistent state ----------
@@ -556,27 +553,19 @@
       return;
     }
 
-    // Current slot index: number of slots already reached today minus 1
-    // (-1 before 09:07).
-    var currentSlot = -1;
-    for (var i = 0; i < SLOT_HOURS.length; i += 1) {
-      if (now.minute >= SLOT_HOURS[i] * 60 + SLOT_MINUTE) currentSlot = i;
-    }
-
     if (state.day !== now.day || typeof state.target !== "number" || !isFinite(state.target) ||
-        state.target < 0 || state.target >= SLOT_HOURS.length || Math.floor(state.target) !== state.target) {
-      var minSlot = Math.max(0, currentSlot);
+        state.target < 0 || state.target >= SECONDS_PER_DAY || Math.floor(state.target) !== state.target) {
       state = {
         day: now.day,
-        target: randomInt(minSlot, SLOT_HOURS.length - 1),
+        target: Math.floor(Math.random() * SECONDS_PER_DAY),
         attempts: 0,
       };
       saveState(key, state);
     }
 
     if (!manual) {
-      if (currentSlot < state.target) {
-        log(svc, "今日随机目标 " + fmtSlot(state.target) + "，当前 " + (currentSlot >= 0 ? fmtSlot(currentSlot) : "首时段前") + " 未到，跳过（不请求接口）");
+      if (now.secOfDay < state.target) {
+        log(svc, "今日随机目标 " + fmtTimeOfDay(state.target) + "，当前 " + fmtTimeOfDay(now.secOfDay) + " 未到，跳过（不请求接口）");
         return;
       }
       if (Number(state.attempts || 0) >= MAX_ATTEMPTS) {
@@ -606,9 +595,8 @@
     var attemptsNow = Number(state.attempts || 0) + 1;
     state.attempts = attemptsNow;
     saveState(key, state);
-    var hasNextSlot = currentSlot < SLOT_HOURS.length - 1;
     var failMessage = result.message + "（今日第 " + attemptsNow + " 次失败" +
-      (attemptsNow >= MAX_ATTEMPTS || !hasNextSlot ? "，今日不再自动重试，可手动运行重试" : "，下个时段自动重试") + "）";
+      (attemptsNow >= MAX_ATTEMPTS ? "，今日不再自动重试，可手动运行重试" : "，下次打开 Surge 时自动重试") + "）";
     log(svc, failMessage);
     notify(svc, failMessage);
   };
