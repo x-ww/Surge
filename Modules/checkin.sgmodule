@@ -21,7 +21,7 @@ AND,((PROTOCOL,QUIC),(DOMAIN,www.nodeseek.com)),REJECT
 签到Cookie抓取 = type=http-request,pattern=^https?://(?:www\.)?(?:v2ex|nodeseek)\.com(?::\d+)?/,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,timeout=15
 
 [Panel]
-每日签到 = title=" ",content="点刷新签到",script-name=每日签到
+每日签到 = title="点刷新签到",content="",script-name=每日签到
 
 [MITM]
 # 仅解密用于抓取 Cookie 的两个站点；需在 Surge 中开启 HTTPS 解密并信任证书
