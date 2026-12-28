@@ -1,11 +1,11 @@
 #!name=每日签到
-#!desc=V2EX 与 NodeSeek 每日自动签到（每天 09:17 跑一次；Safari 访问后自动抓取 Cookie，也可手动填写；Cookie 只保存在本机，不写入仓库）
+#!desc=V2EX 与 NodeSeek 每日自动签到（每天 5 个时段唤醒并随机选一个时段签；Safari 访问后自动抓取 Cookie，也可手动填写；Cookie 只保存在本机，不写入仓库）
 #!category=x-ww
 #!author=x-ww
 #!homepage=https://github.com/x-ww/Surge
 #!requirement=CORE_VERSION>=20
 #!arguments=v2ex_cookie:-,nodeseek_cookie:-,policy:-,user_agent:-
-#!arguments-desc=默认 "-" 表示留空/自动：Cookie 优先自动抓取——开启 HTTPS 解密并信任 Surge 证书后，用 Safari 登录访问一次 v2ex.com / nodeseek.com 即自动保存完整 Cookie 与 UA，无需填写。v2ex_cookie（可只填 A2 值或完整 Cookie）与 nodeseek_cookie（必须含 session 的完整 Cookie）只在尚未抓取到有效 Cookie 时作为兜底（抓取到的 Cookie 始终优先）。可选：policy（指定请求出口的策略/策略组名，留空跟随规则，建议与 Safari 走同一出口以匹配 cf_clearance）；user_agent（留空时优先用抓取到的 Safari UA，无抓取则用 macOS Safari UA）。每天只定时运行一次（09:17），失败会通知，可手动运行重试。
+#!arguments-desc=默认 "-" 表示留空/自动：Cookie 优先自动抓取——开启 HTTPS 解密并信任 Surge 证书后，用 Safari 登录访问一次 v2ex.com / nodeseek.com 即自动保存完整 Cookie 与 UA，无需填写。v2ex_cookie（可只填 A2 值或完整 Cookie）与 nodeseek_cookie（必须含 session 的完整 Cookie）只在尚未抓取到有效 Cookie 时作为兜底（抓取到的 Cookie 始终优先）。可选：policy（指定请求出口的策略/策略组名，留空跟随规则，建议与 Safari 走同一出口以匹配 cf_clearance）；user_agent（留空时优先用抓取到的 Safari UA，无抓取则用 macOS Safari UA）。每天最多唤醒 5 次（09:07/11:07/13:07/15:07/17:07），当天首次运行会从剩余时段里随机挑一个目标并保存；未到目标时段不发请求，失败会在后续时段自动重试，每天最多 3 次，也可手动运行立即重试。
 
 [Rule]
 # 仅对这 4 个抓取主机降级 QUIC，避免 Safari 走 HTTP/3 绕过 MITM 导致抓不到 Cookie
@@ -15,8 +15,8 @@ AND,((PROTOCOL,QUIC),(DOMAIN,nodeseek.com)),REJECT
 AND,((PROTOCOL,QUIC),(DOMAIN,www.nodeseek.com)),REJECT
 
 [Script]
-# 每天只唤醒一次；V2EX 与 NodeSeek 并发执行
-每日签到 = type=cron,cronexp="17 9 * * *",wake-system=true,timeout=180,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,argument="{{{v2ex_cookie}}}|||{{{nodeseek_cookie}}}|||{{{policy}}}|||{{{user_agent}}}"
+# 每天固定在 5 个时段唤醒；当天首次运行随机选一个目标时段，失败在后续时段重试
+每日签到 = type=cron,cronexp="7 9,11,13,15,17 * * *",wake-system=true,timeout=180,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,argument="{{{v2ex_cookie}}}|||{{{nodeseek_cookie}}}|||{{{policy}}}|||{{{user_agent}}}"
 # Safari 登录后访问站点时自动抓取完整 Cookie 与 User-Agent（含 V2EX A2/PB3_SESSION、NodeSeek session/cf_clearance）
 签到Cookie抓取 = type=http-request,pattern=^https?://(?:www\.)?(?:v2ex|nodeseek)\.com(?::\d+)?/,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,timeout=15
 

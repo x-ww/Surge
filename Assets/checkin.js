@@ -1,12 +1,16 @@
 /**
  * Checkin — Surge script for V2EX / NodeSeek daily check-in.
  *
- * The module runs this script once per day (cron 09:17), handling both sites
- * concurrently. There is no random target, jitter, retry loop or cooldown:
- *  - success persists { claimed: "YYYY-MM-DD" } in $persistentStore; later runs
- *    that day exit silently without any network request;
- *  - failure notifies and leaves the day unclaimed, so a manual run can retry;
- *  - missing configuration notifies once on that run (one run per day).
+ * The module wakes this script at 5 fixed slots per day
+ * (09:07, 11:07, 13:07, 15:07, 17:07). Both sites are handled concurrently.
+ *  - On the first run of each day, a random target slot (at or after the current
+ *    slot) is picked with Math.random and persisted in $persistentStore.
+ *  - Runs before the target slot exit without any network request.
+ *  - On success, { claimed, day, target, attempts: 0 } is persisted; later runs
+ *    that day exit silently without any request.
+ *  - On failure, attempts + 1 is persisted and the next slot retries; at most
+ *    3 attempts per day. A failure notifies and leaves the day unclaimed, so a
+ *    manual run can retry immediately.
  *
  * Argument layout (joined by "|||"):
  *   v2ex_cookie ||| nodeseek_cookie ||| policy ||| user_agent
@@ -21,7 +25,7 @@
  * module argument overrides it.
  *
  * Manual trigger (long-press in Surge, Shortcuts, script editor) sets $trigger
- * and behaves the same, except it also reports "already claimed today" locally.
+ * and skips the slot/attempt checks (still respects "claimed today").
  * Cookies must never be placed in this file; only in the local module parameters.
  */
 
@@ -30,6 +34,10 @@
 
   var ARG_SEP = "|||";
   var TZ_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Shanghai, matches QingLong
+  // Must match the module's cron expression "7 9,11,13,15,17 * * *".
+  var SLOT_HOURS = [9, 11, 13, 15, 17];
+  var SLOT_MINUTE = 7;
+  var MAX_ATTEMPTS = 3;
   var REQUEST_TIMEOUT = 15; // seconds
   var DEFAULT_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
   var V2EX_BASE = "https://www.v2ex.com";
@@ -106,29 +114,36 @@
     return {
       day: day,
       compactDay: day.replace(/-/g, ""),
+      minute: d.getUTCHours() * 60 + d.getUTCMinutes(),
     };
+  };
+
+  var fmtSlot = function (slotIndex) {
+    return pad2(SLOT_HOURS[slotIndex]) + ":" + pad2(SLOT_MINUTE);
+  };
+
+  var randomInt = function (low, high) {
+    return low + Math.floor(Math.random() * (high - low + 1));
   };
 
   // ---------- persistent state ----------
 
-  var loadClaimed = function (key) {
+  var loadState = function (key) {
     try {
-      if (typeof $persistentStore === "undefined") return "";
+      if (typeof $persistentStore === "undefined") return {};
       var raw = $persistentStore.read(key);
-      if (!raw) return "";
+      if (!raw) return {};
       var parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" && typeof parsed.claimed === "string"
-        ? parsed.claimed
-        : "";
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
     } catch (_) {
-      return "";
+      return {};
     }
   };
 
-  var saveClaimed = function (key, day) {
+  var saveState = function (key, state) {
     try {
       if (typeof $persistentStore === "undefined") return false;
-      var ok = $persistentStore.write(JSON.stringify({ claimed: day }), key);
+      var ok = $persistentStore.write(JSON.stringify(state), key);
       if (ok === false) log("state", "状态写入失败，本次状态不会持久化");
       return ok !== false;
     } catch (err) {
@@ -533,12 +548,41 @@
     // (bound to IP + UA) and V2EX fingerprint checks still match Safari.
     var ua = userAgentArg || (chosenFromCapture && captured && captured.ua) || DEFAULT_UA;
 
-    var claimed = loadClaimed(key);
-    if (claimed === now.day) {
-      var alreadyLocal = "今日已" + action + "（本地记录 " + claimed + "）";
+    var state = loadState(key);
+    if (state.claimed === now.day) {
+      var alreadyLocal = "今日已" + action + "（本地记录 " + now.day + "）";
       log(svc, alreadyLocal);
       if (manual) notify(svc, alreadyLocal);
       return;
+    }
+
+    // Current slot index: number of slots already reached today minus 1
+    // (-1 before 09:07).
+    var currentSlot = -1;
+    for (var i = 0; i < SLOT_HOURS.length; i += 1) {
+      if (now.minute >= SLOT_HOURS[i] * 60 + SLOT_MINUTE) currentSlot = i;
+    }
+
+    if (state.day !== now.day || typeof state.target !== "number" || !isFinite(state.target) ||
+        state.target < 0 || state.target >= SLOT_HOURS.length || Math.floor(state.target) !== state.target) {
+      var minSlot = Math.max(0, currentSlot);
+      state = {
+        day: now.day,
+        target: randomInt(minSlot, SLOT_HOURS.length - 1),
+        attempts: 0,
+      };
+      saveState(key, state);
+    }
+
+    if (!manual) {
+      if (currentSlot < state.target) {
+        log(svc, "今日随机目标 " + fmtSlot(state.target) + "，当前 " + (currentSlot >= 0 ? fmtSlot(currentSlot) : "首时段前") + " 未到，跳过（不请求接口）");
+        return;
+      }
+      if (Number(state.attempts || 0) >= MAX_ATTEMPTS) {
+        log(svc, "今日已失败 " + state.attempts + " 次，停止重试");
+        return;
+      }
     }
 
     var result;
@@ -551,13 +595,20 @@
     }
 
     if (result.ok) {
-      saveClaimed(key, now.day);
+      state.claimed = now.day;
+      state.attempts = 0;
+      saveState(key, state);
       log(svc, result.message);
       notify(svc, result.message);
       return;
     }
 
-    var failMessage = result.message + "（今日未完成，可稍后在 Surge 里手动运行重试）";
+    var attemptsNow = Number(state.attempts || 0) + 1;
+    state.attempts = attemptsNow;
+    saveState(key, state);
+    var hasNextSlot = currentSlot < SLOT_HOURS.length - 1;
+    var failMessage = result.message + "（今日第 " + attemptsNow + " 次失败" +
+      (attemptsNow >= MAX_ATTEMPTS || !hasNextSlot ? "，今日不再自动重试，可手动运行重试" : "，下个时段自动重试") + "）";
     log(svc, failMessage);
     notify(svc, failMessage);
   };
