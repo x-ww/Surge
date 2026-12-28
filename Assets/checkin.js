@@ -640,46 +640,41 @@
   // ---------- panel / manual entry ----------
 
   // Surge always renders a title row for information panels and requires a
-  // non-empty title to accept the script result. Use a short status summary
-  // there instead of leaving a blank first line.
-  var panelDone = function (title, content) {
-    $done({ title: title, content: content });
+  // non-empty title to accept the script result. Keep the whole panel to that
+  // single line: symbols + site names, no extra label or redundant status text.
+  var panelDone = function (title) {
+    $done({ title: title });
   };
 
-  var statusLine = function (svc, state, day) {
-    return SERVICE_LABELS[svc] + "：" + (state && state.claimed === day ? "已完成" : "未签到");
+  var statusSummary = function () {
+    var now = cnNow();
+    var v2Done = Boolean(loadState(STORE_KEYS.v2ex).claimed === now.day);
+    var nsDone = Boolean(loadState(STORE_KEYS.nodeseek).claimed === now.day);
+    return (v2Done ? "✓ V2EX" : "○ V2EX") + " · " + (nsDone ? "✓ NodeSeek" : "○ NodeSeek");
   };
 
   var showStatusPanel = function () {
-    var now = cnNow();
-    var v2 = loadState(STORE_KEYS.v2ex);
-    var ns = loadState(STORE_KEYS.nodeseek);
-    var v2Done = Boolean(v2 && v2.claimed === now.day);
-    var nsDone = Boolean(ns && ns.claimed === now.day);
-    var title = v2Done && nsDone ? "今日已签到" : (v2Done || nsDone ? "今日待补签" : "今日未签到");
-    panelDone(title,
-      statusLine("v2ex", v2, now.day) + "\n" +
-      statusLine("nodeseek", ns, now.day)
-    );
+    panelDone(statusSummary());
   };
 
-  var outcomeTitle = function (outcomes) {
-    var allOk = true;
-    var allCompleted = true;
+  var outcomeSymbol = function (outcome) {
+    if (outcome.type === "success" || outcome.type === "already" || outcome.type === "claimed") return "✓";
+    if (outcome.type === "missing") return "!";
+    return "✗";
+  };
+
+  var outcomeSummary = function (outcomes) {
+    var parts = [];
     for (var i = 0; i < outcomes.length; i += 1) {
-      if (!isOkOutcome(outcomes[i])) allOk = false;
-      if (!(outcomes[i].type === "already" || outcomes[i].type === "claimed")) allCompleted = false;
+      var o = outcomes[i];
+      var gain = o.type === "success" ? /获得\s*(\d+)/.exec(o.detail || "") : null;
+      parts.push(outcomeSymbol(o) + " " + SERVICE_LABELS[o.svc] + (gain ? " +" + gain[1] : ""));
     }
-    if (allOk && allCompleted) return "今日已签到";
-    return allOk ? "签到完成" : "签到未完成";
+    return parts.join(" · ");
   };
 
   var showOutcomePanel = function (outcomes) {
-    var lines = [];
-    for (var i = 0; i < outcomes.length; i += 1) {
-      lines.push(SERVICE_LABELS[outcomes[i].svc] + "：" + (outcomes[i].detail || "未完成"));
-    }
-    panelDone(outcomeTitle(outcomes), lines.join("\n"));
+    panelDone(outcomeSummary(outcomes));
   };
 
   // $input / $trigger are documented for panel runs but not guaranteed on all
@@ -702,11 +697,11 @@
         showOutcomePanel(outcomes);
       }, function (err) {
         log("main", errorText(err));
-        panelDone("签到未完成", "V2EX：未完成\nNodeSeek：未完成");
+        panelDone("✗ V2EX · ✗ NodeSeek");
       });
     } catch (err) {
       log("main", "脚本异常: " + errorText(err));
-      panelDone("签到未完成", "V2EX：未完成\nNodeSeek：未完成");
+      panelDone("✗ V2EX · ✗ NodeSeek");
     }
     return;
   }
