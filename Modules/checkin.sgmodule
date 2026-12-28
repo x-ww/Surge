@@ -1,0 +1,11 @@
+#!name=每日签到
+#!desc=V2EX 与 NodeSeek 每日自动签到（随机时刻；Cookie 只保存在本机模块参数里，不写入仓库）
+#!category=x-ww
+#!author=x-ww
+#!homepage=https://github.com/x-ww/Surge
+#!requirement=CORE_VERSION>=20
+#!arguments=v2ex_cookie,nodeseek_cookie,v2ex_window,nodeseek_window,policy,user_agent
+#!arguments-desc=必填：v2ex_cookie（V2EX_COOKIE，可只填 A2 值或完整 Cookie）；nodeseek_cookie（NODESEEK_COOKIE，必须含 session 的完整 Cookie）。可选：v2ex_window / nodeseek_window（留空默认 08:00-17:50）；policy（指定请求出口的策略/策略组名，留空跟随规则，建议与 Safari 走同一出口以匹配 cf_clearance）；user_agent（留空使用与青龙脚本一致的 macOS Safari UA）。
+
+[Script]
+每日签到 = type=cron,cronexp="*/10 8-17 * * *",wake-system=true,timeout=180,script-path=https://raw.githubusercontent.com/x-ww/Surge/refs/heads/main/Assets/checkin.js,argument="{{{v2ex_cookie}}}|||{{{nodeseek_cookie}}}|||{{{v2ex_window}}}|||{{{nodeseek_window}}}|||{{{policy}}}|||{{{user_agent}}}"
