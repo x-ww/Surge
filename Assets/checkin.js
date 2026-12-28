@@ -639,6 +639,11 @@
 
   // ---------- panel / manual entry ----------
 
+  // Surge only applies a panel script result when `title` is non-empty; an empty
+  // title falls back to "未命名面板" and leaves the static placeholder content.
+  // A zero-width space passes that check while keeping the title visually blank.
+  var PANEL_TITLE = "\u200B";
+
   var statusLine = function (svc, state, day) {
     return SERVICE_LABELS[svc] + "：" + (state && state.claimed === day ? "已完成" : "未签到");
   };
@@ -646,7 +651,7 @@
   var showStatusPanel = function () {
     var now = cnNow();
     $done({
-      title: "",
+      title: PANEL_TITLE,
       content: statusLine("v2ex", loadState(STORE_KEYS.v2ex), now.day) + "\n" +
         statusLine("nodeseek", loadState(STORE_KEYS.nodeseek), now.day),
     });
@@ -657,7 +662,7 @@
     for (var i = 0; i < outcomes.length; i += 1) {
       lines.push(SERVICE_LABELS[outcomes[i].svc] + "：" + (outcomes[i].detail || "未完成"));
     }
-    $done({ title: "", content: lines.join("\n") });
+    $done({ title: PANEL_TITLE, content: lines.join("\n") });
   };
 
   var isPanel = typeof $input !== "undefined" && $input && $input.purpose === "panel";
@@ -670,7 +675,7 @@
         showOutcomePanel(outcomes);
       }, function (err) {
         log("main", errorText(err));
-        $done({ title: "", content: "V2EX：未完成\nNodeSeek：未完成" });
+        $done({ title: PANEL_TITLE, content: "V2EX：未完成\nNodeSeek：未完成" });
       });
     } else {
       showStatusPanel();
