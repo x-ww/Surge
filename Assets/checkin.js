@@ -509,6 +509,40 @@
     return;
   }
 
+  // ---------- status panel (generic script, read-only) ----------
+
+  var panelLine = function (label, state, now) {
+    if (state && state.claimed === now.day) {
+      var targetText = typeof state.target === "number" && isFinite(state.target)
+        ? "目标 " + fmtTimeOfDay(state.target) + " · "
+        : "";
+      return label + "：" + targetText + "已签到";
+    }
+    if (!state || state.day !== now.day || typeof state.target !== "number" || !isFinite(state.target)) {
+      return label + "：待下次打开 Surge 随机";
+    }
+    var attempts = Number(state.attempts || 0);
+    var status;
+    if (attempts >= MAX_ATTEMPTS) status = "已失败 " + attempts + " 次，今日不再自动重试";
+    else if (now.secOfDay < state.target) status = "未到目标时刻";
+    else status = attempts > 0 ? "已失败 " + attempts + " 次，下次打开 Surge 重试" : "已过目标，下次打开 Surge 签到";
+    return label + "：" + fmtTimeOfDay(state.target) + " · " + status;
+  };
+
+  var showPanel = function () {
+    var now = cnNow();
+    $done({
+      title: "签到状态",
+      content: panelLine("V2EX", loadState(STORE_KEYS.v2ex), now) + "\n" +
+        panelLine("NodeSeek", loadState(STORE_KEYS.nodeseek), now),
+    });
+  };
+
+  if (typeof $input !== "undefined" && $input && $input.purpose === "panel") {
+    showPanel();
+    return;
+  }
+
   // ---------- runner ----------
 
   var runService = async function (svc) {
