@@ -1,29 +1,27 @@
 /**
- * Checkin — Surge cron script for V2EX / NodeSeek daily check-in.
+ * Checkin — Surge script for V2EX / NodeSeek daily check-in.
  *
- * Ported from the QingLong scripts (v2ex_checkin.py / nodeseek_checkin.py):
- *  - daily random target minute derived from (date, cookie seed), fixed once persisted
- *  - cron only wakes every 10 minutes; before target / after max attempts / during
- *    failure cooldown it exits without any network request
- *  - up to 3 attempts per day, 20-minute cooldown after a failed attempt
- *  - 1-45s random jitter before the first request
- *  - state persisted in $persistentStore (not in this file, not in the repo)
+ * The module runs this script once per day (cron 09:17), handling both sites
+ * concurrently. There is no random target, jitter, retry loop or cooldown:
+ *  - success persists { claimed: "YYYY-MM-DD" } in $persistentStore; later runs
+ *    that day exit silently without any network request;
+ *  - failure notifies and leaves the day unclaimed, so a manual run can retry;
+ *  - missing configuration notifies once on that run (one run per day).
  *
  * Argument layout (joined by "|||"):
- *   v2ex_cookie ||| nodeseek_cookie ||| v2ex_window ||| nodeseek_window ||| policy ||| user_agent
+ *   v2ex_cookie ||| nodeseek_cookie ||| policy ||| user_agent
  *
  * Cookie sources:
  *  1. captured from Safari by the module's http-request script (persisted in
  *     $persistentStore key x-ww.checkin.capture.<svc>, together with Safari's
  *     User-Agent) — preferred, so V2EX PB3_SESSION / NodeSeek cf_clearance stay fresh;
  *  2. module argument v2ex_cookie / nodeseek_cookie — fallback when capture has
- *     not happened yet (or MITM is disabled).
+ *     not happened yet (or MITM is disabled; also covers MITM-off manual use).
  * Captured User-Agent is used when a captured cookie is selected; user_agent
  * module argument overrides it.
  *
- * Manual trigger (long-press in Surge, Shortcuts, script editor) sets $trigger and
- * behaves like V2EX_FORCE=1 in the QingLong scripts: skips the target-time check
- * and jitter. It still respects the local "claimed today" state.
+ * Manual trigger (long-press in Surge, Shortcuts, script editor) sets $trigger
+ * and behaves the same, except it also reports "already claimed today" locally.
  * Cookies must never be placed in this file; only in the local module parameters.
  */
 
@@ -32,15 +30,7 @@
 
   var ARG_SEP = "|||";
   var TZ_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Shanghai, matches QingLong
-  var DEFAULT_WINDOW = "08:00-17:50";
-  // Must match the module's cron expression "*/10 8-17 * * *".
-  var SCHEDULE_START = 8 * 60;
-  var SCHEDULE_END = 17 * 60 + 50;
-  var MAX_ATTEMPTS = 3;
-  var RETRY_MINUTES = 20;
   var REQUEST_TIMEOUT = 15; // seconds
-  var JITTER_LOW = 1;
-  var JITTER_HIGH = 45;
   var DEFAULT_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
   var V2EX_BASE = "https://www.v2ex.com";
   var NODESEEK_BASE = "https://www.nodeseek.com";
@@ -75,14 +65,12 @@
 
   var v2exCookieRaw = argAt(0);
   var nodeseekCookieRaw = argAt(1);
-  var v2exWindowRaw = argAt(2);
-  var nodeseekWindowRaw = argAt(3);
-  var policy = argAt(4);
-  var userAgentArg = argAt(5);
+  var policy = argAt(2);
+  var userAgentArg = argAt(3);
 
   // Manual invocations (editor / Shortcuts / long-press) set $trigger; cron
-  // timer runs do not. Treat manual runs as force for easy testing.
-  var force = typeof $trigger === "string" && $trigger.length > 0;
+  // timer and event runs do not. Only affects an extra local "already done" notice.
+  var manual = typeof $trigger === "string" && $trigger.length > 0;
 
   // ---------- basics ----------
 
@@ -113,104 +101,40 @@
   };
 
   var cnNow = function () {
-    var epoch = Date.now();
-    var d = new Date(epoch + TZ_OFFSET_MS);
+    var d = new Date(Date.now() + TZ_OFFSET_MS);
     var day = d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
     return {
-      sec: Math.floor(epoch / 1000),
       day: day,
       compactDay: day.replace(/-/g, ""),
-      minute: d.getUTCHours() * 60 + d.getUTCMinutes(),
     };
-  };
-
-  var fmtMinute = function (minutes) {
-    return pad2(Math.floor(minutes / 60)) + ":" + pad2(minutes % 60);
-  };
-
-  var sleep = function (ms) {
-    return new Promise(function (resolve) {
-      setTimeout(resolve, ms);
-    });
-  };
-
-  var randomInt = function (low, high) {
-    return low + Math.floor(Math.random() * (high - low + 1));
-  };
-
-  // ---------- window / target time ----------
-
-  var parseWindow = function (raw) {
-    var text = raw || DEFAULT_WINDOW;
-    var m = /^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/.exec(text);
-    if (!m) {
-      return { error: "时间窗口格式应为 HH:MM-HH:MM，收到 " + text };
-    }
-    var sm = Number(m[2]);
-    var em = Number(m[4]);
-    var start = Number(m[1]) * 60 + sm;
-    var end = Number(m[3]) * 60 + em;
-    if (sm >= 60 || em >= 60 || start < 0 || end > 1440 || start >= end) {
-      return { error: "时间窗口不合法（结束时刻必须晚于开始时刻）：" + text };
-    }
-    if (start < SCHEDULE_START || end > SCHEDULE_END) {
-      return { error: "时间窗口需落在 08:00-17:50 内（与模块 cron 一致）：" + text };
-    }
-    return { start: start, end: end, text: fmtMinute(start) + "-" + fmtMinute(end) };
-  };
-
-  // Deterministic 32-bit mixer used only to spread the daily target minute.
-  // The seed is the user's cookie (unpredictable to outsiders), so this does
-  // not need cryptographic strength; it only needs to vary by day and seed.
-  var dailyOffset = function (seed, day) {
-    var text = seed + "\n" + day;
-    var h1 = 0xdeadbeef;
-    var h2 = 0x41c6ce57;
-    for (var i = 0; i < text.length; i += 1) {
-      var c = text.charCodeAt(i);
-      h1 = Math.imul(h1 ^ c, 2654435761);
-      h2 = Math.imul(h2 ^ c, 1597334677);
-    }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return (h1 ^ h2) >>> 0;
-  };
-
-  var targetMinute = function (day, seed, start, end) {
-    return start + (dailyOffset(seed, day) % (end - start));
   };
 
   // ---------- persistent state ----------
 
-  var loadState = function (key) {
+  var loadClaimed = function (key) {
     try {
-      if (typeof $persistentStore === "undefined") return {};
+      if (typeof $persistentStore === "undefined") return "";
       var raw = $persistentStore.read(key);
-      if (!raw) return {};
+      if (!raw) return "";
       var parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      return parsed && typeof parsed === "object" && typeof parsed.claimed === "string"
+        ? parsed.claimed
+        : "";
     } catch (_) {
-      return {};
+      return "";
     }
   };
 
-  var saveState = function (key, state) {
+  var saveClaimed = function (key, day) {
     try {
       if (typeof $persistentStore === "undefined") return false;
-      var ok = $persistentStore.write(JSON.stringify(state), key);
+      var ok = $persistentStore.write(JSON.stringify({ claimed: day }), key);
       if (ok === false) log("state", "状态写入失败，本次状态不会持久化");
       return ok !== false;
     } catch (err) {
       log("state", "状态写入异常: " + errorText(err));
       return false;
     }
-  };
-
-  var cooldownLeft = function (state, now, day) {
-    if (state.attemptsDay !== day || !state.attempts) return 0;
-    var last = Number(state.lastAttempt || 0);
-    if (!isFinite(last) || last <= 0) return 0;
-    return Math.max(0, Math.floor(RETRY_MINUTES * 60 - (now.sec - last)));
   };
 
   // ---------- HTTP / cookies ----------
@@ -291,7 +215,7 @@
     var map = parseCookieMap(text);
     if (!Object.keys(map).length) return { error: "Cookie 格式无效" };
     if (kind === "nodeseek" && !map.session) {
-      return { error: "Cookie 中缺少 session，请从 Safari Network 复制完整 Cookie" };
+      return { error: "Cookie 中缺少 session（请用 Safari 登录访问 nodeseek.com 自动抓取，或手动填写完整 Cookie）" };
     }
     return { map: map };
   };
@@ -349,7 +273,7 @@
       "Sec-Fetch-Mode": "navigate",
       "Sec-Fetch-Site": "none",
       "Priority": "u=0, i",
-      "Cookie": cookieHeader(map),
+      "Cookie": cookieHeader(map)
     };
     if (referer) headers.Referer = referer;
     return headers;
@@ -367,10 +291,10 @@
       return { ok: false, message: "任务页请求失败 HTTP " + page.status };
     }
     if (page.body.indexOf("你要查看的页面需要先登录") >= 0) {
-      return { ok: false, message: "Cookie 已失效（未登录），请更新 v2ex_cookie" };
+      return { ok: false, message: "Cookie 已失效（未登录），请用 Safari 重新登录 v2ex.com 刷新 Cookie" };
     }
     if (page.body.indexOf("奇奇怪怪") >= 0) {
-      return { ok: false, message: "V2EX 反爬拦截：浏览器指纹校验失败，请提供 Safari 网络请求里的完整 Cookie（含 PB3_SESSION）" };
+      return { ok: false, message: "V2EX 反爬拦截：浏览器指纹校验失败，请用 Safari 正常访问 v2ex.com 刷新完整 Cookie（含 PB3_SESSION）" };
     }
     if (page.body.indexOf("每日登录奖励已领取") >= 0) {
       return { ok: true, already: true, message: "今日已领取（页面显示）" };
@@ -430,7 +354,7 @@
       "Referer": NODESEEK_BASE + "/",
       "Origin": NODESEEK_BASE,
       "Content-Type": "application/json",
-      "Cookie": cookieHeader(map),
+      "Cookie": cookieHeader(map)
     };
   };
 
@@ -446,7 +370,7 @@
     if (isChallenge(res.body)) {
       return {
         ok: false,
-        message: "Cloudflare 挑战页（HTTP " + res.status + "）：通常是 Cookie 里的 cf_clearance 过期，或与当前出口 IP/User-Agent 不匹配，请从 Safari 重新复制完整 Cookie 并保持同一出口策略",
+        message: "Cloudflare 挑战页（HTTP " + res.status + "）：通常是 Cookie 里的 cf_clearance 过期，或与当前出口 IP/User-Agent 不匹配，请用 Safari 访问一次 nodeseek.com 刷新 Cookie 并保持同一出口策略",
       };
     }
 
@@ -475,174 +399,9 @@
       }
     }
     if (res.status === 401 || res.status === 403 || message.toUpperCase().indexOf("USER NOT FOUND") >= 0) {
-      return { ok: false, message: "登录态无效（HTTP " + res.status + "）：Cookie 缺少有效的 session 或已过期" };
+      return { ok: false, message: "登录态无效（HTTP " + res.status + "）：Cookie 缺少有效的 session 或已过期，请用 Safari 重新登录 nodeseek.com 刷新" };
     }
     return { ok: false, message: "签到失败（HTTP " + res.status + "）" + (message ? ": " + message : "") };
-  };
-
-  // ---------- runner ----------
-
-  var runService = async function (svc) {
-    var isV2ex = svc === "v2ex";
-    var rawCookie = isV2ex ? v2exCookieRaw : nodeseekCookieRaw;
-    var windowRaw = isV2ex ? v2exWindowRaw : nodeseekWindowRaw;
-    var key = STORE_KEYS[svc];
-    var action = isV2ex ? "领取" : "签到";
-
-    var now = cnNow();
-    var day = now.day;
-
-    var captured = loadCapture(svc);
-
-    // Prefer the cookie captured from Safari (fresh cf_clearance/PB3_SESSION);
-    // module parameters remain as a manual fallback.
-    var sources = [];
-    if (captured && captured.cookie) sources.push(captured.cookie);
-    if (rawCookie) sources.push(rawCookie);
-
-    var cookieInfo = null;
-    var chosenCookie = "";
-    var chosenFromCapture = false;
-    var cookieError = "";
-    for (var s = 0; s < sources.length; s += 1) {
-      var candidate = normalizeCookie(sources[s], svc);
-      if (!candidate.error) {
-        cookieInfo = candidate;
-        chosenCookie = sources[s];
-        chosenFromCapture = Boolean(captured && captured.cookie && sources[s] === captured.cookie);
-        break;
-      }
-      cookieError = candidate.error;
-    }
-    if (!cookieInfo) {
-      var missing = sources.length
-        ? cookieError
-        : "未配置 " + (isV2ex ? "v2ex_cookie" : "nodeseek_cookie") + "，且尚未从 Safari 抓取到 Cookie，跳过";
-      log(svc, missing);
-      if (force) notify(svc, missing);
-      return;
-    }
-
-    // Keep the UA paired with the captured cookie so NodeSeek's cf_clearance
-    // (bound to IP + UA) and V2EX fingerprint checks still match Safari.
-    var ua = userAgentArg || (chosenFromCapture && captured && captured.ua) || DEFAULT_UA;
-
-    var parsedWindow = parseWindow(windowRaw);
-    if (parsedWindow.error) {
-      log(svc, "❌ " + parsedWindow.error);
-      if (force) notify(svc, parsedWindow.error);
-      return;
-    }
-
-    var state = loadState(key);
-    if (state.claimed === day) {
-      var alreadyLocal = "今日已" + action + "（本地记录 " + state.claimed + "）";
-      log(svc, alreadyLocal);
-      if (force) notify(svc, alreadyLocal);
-      return;
-    }
-
-    if (state.day === day && typeof state.target === "number" && isFinite(state.target)) {
-      if (state.window == null) {
-        state.window = parsedWindow.text;
-        saveState(key, state);
-      } else if (state.window !== parsedWindow.text) {
-        log(svc, "提示：今日目标时刻已缓存为 " + fmtMinute(state.target) + "，窗口改为 " + parsedWindow.text + " 明天生效");
-      }
-    } else {
-      var prevClaimed = state.claimed;
-      state = {
-        day: day,
-        target: targetMinute(day, chosenCookie, parsedWindow.start, parsedWindow.end),
-        attempts: 0,
-        attemptsDay: day,
-        window: parsedWindow.text,
-      };
-      if (prevClaimed) state.claimed = prevClaimed;
-      saveState(key, state);
-    }
-
-    var target = state.target;
-    if (!force && now.minute < target) {
-      log(svc, "未到随机时刻 " + fmtMinute(target) + "，跳过（不请求接口）");
-      return;
-    }
-
-    if (!force && state.attemptsDay === day && Number(state.attempts || 0) >= MAX_ATTEMPTS) {
-      log(svc, "今日已失败 " + state.attempts + " 次，停止重试");
-      return;
-    }
-
-    var cooldown = force ? 0 : cooldownLeft(state, now, day);
-    if (cooldown > 0) {
-      log(svc, "⏳ 失败冷却中（约 " + (Math.floor(cooldown / 60) + 1) + " 分钟后可重试），本轮不发请求");
-      return;
-    }
-
-    // Re-check after the jitter, in case another trigger (e.g. manual run)
-    // finished while this invocation was sleeping.
-    if (!force) {
-      var seconds = randomInt(JITTER_LOW, JITTER_HIGH);
-      log(svc, "随机抖动 " + seconds + "s");
-      await sleep(seconds * 1000);
-    }
-
-    var fresh = loadState(key);
-    var now2 = cnNow();
-
-    if (fresh.claimed === now2.day) {
-      log(svc, "今日已" + action + "（本地记录 " + fresh.claimed + "）");
-      return;
-    }
-    if (!force && fresh.attemptsDay === now2.day && Number(fresh.attempts || 0) >= MAX_ATTEMPTS) {
-      log(svc, "今日已失败 " + fresh.attempts + " 次，停止重试");
-      return;
-    }
-    var cooldown2 = force ? 0 : cooldownLeft(fresh, now2, now2.day);
-    if (cooldown2 > 0) {
-      log(svc, "⏳ 失败冷却中（约 " + (Math.floor(cooldown2 / 60) + 1) + " 分钟后可重试），本轮不发请求");
-      return;
-    }
-
-    var result;
-    try {
-      result = isV2ex
-        ? await v2exCheckin(cookieInfo.map, now2.compactDay, ua)
-        : await nodeseekCheckin(cookieInfo.map, ua);
-    } catch (err) {
-      result = { ok: false, message: "脚本异常: " + errorText(err) };
-    }
-
-    if (result.ok) {
-      fresh.claimed = now2.day;
-      fresh.attempts = 0;
-      fresh.attemptsDay = now2.day;
-      saveState(key, fresh);
-      log(svc, result.message);
-      notify(svc, result.message);
-      return;
-    }
-
-    var attemptsNow = (fresh.attemptsDay === now2.day ? Number(fresh.attempts || 0) : 0) + 1;
-    fresh.attempts = attemptsNow;
-    fresh.attemptsDay = now2.day;
-    fresh.lastAttempt = Math.floor(Date.now() / 1000);
-    saveState(key, fresh);
-
-    var failMessage = result.message + "（今日第 " + attemptsNow + " 次" +
-      (attemptsNow < MAX_ATTEMPTS ? "，" + RETRY_MINUTES + " 分钟后允许重试" : "，今日不再重试") + "）";
-    log(svc, failMessage);
-    notify(svc, failMessage);
-  };
-
-  var safeRun = async function (svc) {
-    try {
-      await runService(svc);
-    } catch (err) {
-      var message = "脚本异常: " + errorText(err);
-      log(svc, message);
-      notify(svc, message);
-    }
   };
 
   // ---------- Safari cookie capture (http-request script) ----------
@@ -726,12 +485,92 @@
   };
 
   // When this same script is loaded as http-request, Surge provides $request
-  // and expects a pass-through $done({}); it must never run the cron logic.
+  // and expects a pass-through $done({}); it must never run the check-in logic.
   if (typeof $request !== "undefined" && $request) {
     captureRequest($request);
     $done({});
     return;
   }
+
+  // ---------- runner ----------
+
+  var runService = async function (svc) {
+    var isV2ex = svc === "v2ex";
+    var rawCookie = isV2ex ? v2exCookieRaw : nodeseekCookieRaw;
+    var key = STORE_KEYS[svc];
+    var action = isV2ex ? "领取" : "签到";
+    var now = cnNow();
+
+    var captured = loadCapture(svc);
+    // Prefer the cookie captured from Safari (fresh cf_clearance/PB3_SESSION);
+    // module parameters remain as a manual fallback.
+    var sources = [];
+    if (captured && captured.cookie) sources.push(captured.cookie);
+    if (rawCookie) sources.push(rawCookie);
+
+    var cookieInfo = null;
+    var chosenFromCapture = false;
+    var cookieError = "";
+    for (var s = 0; s < sources.length; s += 1) {
+      var candidate = normalizeCookie(sources[s], svc);
+      if (!candidate.error) {
+        cookieInfo = candidate;
+        chosenFromCapture = Boolean(captured && captured.cookie && sources[s] === captured.cookie);
+        break;
+      }
+      cookieError = candidate.error;
+    }
+    if (!cookieInfo) {
+      var missing = sources.length
+        ? cookieError
+        : "未配置 " + (isV2ex ? "v2ex_cookie" : "nodeseek_cookie") + "，且尚未从 Safari 抓取到 Cookie";
+      log(svc, missing);
+      notify(svc, missing);
+      return;
+    }
+
+    // Keep the UA paired with the captured cookie so NodeSeek's cf_clearance
+    // (bound to IP + UA) and V2EX fingerprint checks still match Safari.
+    var ua = userAgentArg || (chosenFromCapture && captured && captured.ua) || DEFAULT_UA;
+
+    var claimed = loadClaimed(key);
+    if (claimed === now.day) {
+      var alreadyLocal = "今日已" + action + "（本地记录 " + claimed + "）";
+      log(svc, alreadyLocal);
+      if (manual) notify(svc, alreadyLocal);
+      return;
+    }
+
+    var result;
+    try {
+      result = isV2ex
+        ? await v2exCheckin(cookieInfo.map, now.compactDay, ua)
+        : await nodeseekCheckin(cookieInfo.map, ua);
+    } catch (err) {
+      result = { ok: false, message: "脚本异常: " + errorText(err) };
+    }
+
+    if (result.ok) {
+      saveClaimed(key, now.day);
+      log(svc, result.message);
+      notify(svc, result.message);
+      return;
+    }
+
+    var failMessage = result.message + "（今日未完成，可稍后在 Surge 里手动运行重试）";
+    log(svc, failMessage);
+    notify(svc, failMessage);
+  };
+
+  var safeRun = async function (svc) {
+    try {
+      await runService(svc);
+    } catch (err) {
+      var message = "脚本异常: " + errorText(err);
+      log(svc, message);
+      notify(svc, message);
+    }
+  };
 
   Promise.all([safeRun("v2ex"), safeRun("nodeseek")]).then(
     function () { $done(); },
