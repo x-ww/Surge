@@ -1,11 +1,6 @@
 #!name=Hush
-#!desc=本地化内容清理：高置信推广域名 + 高德开屏固定回包 + B站/小红书响应脚本（仅 MITM 必要主机；默认不拦推送/归因/统计）
+#!desc=清理信息流与开屏
 #!author=x-ww
-#!version=1.1.0
-#!date=2026-12-28
-#!category=内容清理
-#!homepage=https://github.com/x-ww/Surge
-#!requirement=CORE_VERSION>=20
 
 [Rule]
 # ============================================================
