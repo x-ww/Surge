@@ -9,11 +9,16 @@
  *  - The first Surge start at/after the target signs in; on success,
  *    { claimed, day, target, attempts: 0 } is persisted and later starts that
  *    day exit silently without any request.
- *  - A failure notifies and attempts + 1 is persisted; a later Surge start the
- *    same day retries, up to 3 attempts per day. Manual runs retry immediately.
+ *  - A failure persists attempts + 1; a later Surge start the same day retries,
+ *    up to 3 attempts per day. Intermediate event failures are silent: a
+ *    failure notifies only on manual run, fallback cron, or the 3rd failure.
+ *  - Manual runs retry immediately.
  *  - The 23:07 fallback cron (detected via $cronexp) ignores the target and the
  *    3-attempt cap, so the day is still attempted if no Surge start happened
  *    after the random target (e.g. Surge stayed on all day).
+ *  - Notifications: at most one aggregated banner per run, status-first titles,
+ *    short bodies; missing-cookie notice is sent at most once per day for
+ *    automatic runs (manual runs always report).
  *
  * Argument layout (joined by "|||"):
  *   v2ex_cookie ||| nodeseek_cookie ||| policy ||| user_agent
@@ -48,6 +53,12 @@
     v2ex: "x-ww.checkin.v2ex",
     nodeseek: "x-ww.checkin.nodeseek",
   };
+  var MISSING_KEYS = {
+    v2ex: "x-ww.checkin.notice.v2ex",
+    nodeseek: "x-ww.checkin.notice.nodeseek",
+  };
+  var SERVICE_LABELS = { v2ex: "V2EX", nodeseek: "NodeSeek" };
+  var SITE_HOSTS = { v2ex: "v2ex.com", nodeseek: "nodeseek.com" };
   var CAPTURE_KEYS = {
     v2ex: "x-ww.checkin.capture.v2ex",
     nodeseek: "x-ww.checkin.capture.nodeseek",
@@ -102,11 +113,10 @@
     }
   };
 
-  var notify = function (svc, message) {
-    var title = svc === "v2ex" ? "V2EX 签到" : "NodeSeek 签到";
+  var postNotification = function (title, body) {
     try {
       if (typeof $notification !== "undefined" && typeof $notification.post === "function") {
-        $notification.post(title, "", message);
+        $notification.post(title, "", body);
       }
     } catch (_) {}
   };
@@ -151,6 +161,19 @@
     } catch (err) {
       log("state", "状态写入异常: " + errorText(err));
       return false;
+    }
+  };
+
+  // Missing-cookie notification: at most once per day for automatic runs.
+  var markMissingNotified = function (svc, day) {
+    try {
+      if (typeof $persistentStore === "undefined") return true;
+      var key = MISSING_KEYS[svc];
+      if ($persistentStore.read(key) === day) return false;
+      $persistentStore.write(day, key);
+      return true;
+    } catch (_) {
+      return true;
     }
   };
 
@@ -230,9 +253,9 @@
       text = "A2=" + text;
     }
     var map = parseCookieMap(text);
-    if (!Object.keys(map).length) return { error: "Cookie 格式无效" };
+    if (!Object.keys(map).length) return { error: "登录状态格式无效，请用 Safari 登录访问一次 " + SITE_HOSTS[kind] };
     if (kind === "nodeseek" && !map.session) {
-      return { error: "Cookie 中缺少 session（请用 Safari 登录访问 nodeseek.com 自动抓取，或手动填写完整 Cookie）" };
+      return { error: "尚未抓取到有效登录状态（缺少 session），请用 Safari 登录访问一次 nodeseek.com" };
     }
     return { map: map };
   };
@@ -300,25 +323,28 @@
     var page = await httpRequest("v2ex", "GET", V2EX_BASE + "/mission/daily", v2exHeaders(map, null, ua));
     absorbSetCookie(map, page.headers);
 
-    if (page.error) return { ok: false, message: "任务页网络请求异常: " + page.error };
+    if (page.error) {
+      log("v2ex", "任务页网络请求异常: " + page.error);
+      return { ok: false, message: "请求异常，请稍后重试" };
+    }
     if (page.status === 429 || isChallenge(page.body)) {
-      return { ok: false, message: "Cloudflare 限流/挑战（HTTP " + page.status + " 或验证页）" };
+      return { ok: false, message: "Cloudflare 限流/验证，请稍后重试" };
     }
     if (page.status !== 200 || !page.body) {
-      return { ok: false, message: "任务页请求失败 HTTP " + page.status };
+      return { ok: false, message: "请求失败（HTTP " + page.status + "）" };
     }
     if (page.body.indexOf("你要查看的页面需要先登录") >= 0) {
-      return { ok: false, message: "Cookie 已失效（未登录），请用 Safari 重新登录 v2ex.com 刷新 Cookie" };
+      return { ok: false, message: "Cookie 已失效，请用 Safari 重新登录 v2ex.com" };
     }
     if (page.body.indexOf("奇奇怪怪") >= 0) {
-      return { ok: false, message: "V2EX 反爬拦截：浏览器指纹校验失败，请用 Safari 正常访问 v2ex.com 刷新完整 Cookie（含 PB3_SESSION）" };
+      return { ok: false, message: "V2EX 反爬拦截，请用 Safari 访问一次刷新 Cookie" };
     }
     if (page.body.indexOf("每日登录奖励已领取") >= 0) {
-      return { ok: true, already: true, message: "今日已领取（页面显示）" };
+      return { ok: true, already: true, detail: "今日已完成" };
     }
 
     var match = /redeem\?once=(\d+)/.exec(page.body);
-    if (!match) return { ok: false, message: "未找到 once，页面结构可能已变更" };
+    if (!match) return { ok: false, message: "页面结构变化，未找到签到入口" };
 
     var redeem = await httpRequest(
       "v2ex",
@@ -341,9 +367,9 @@
     }
 
     var paid = /已成功领取每日登录奖励\s*(\d+)\s*铜币/.exec(redeem.body || "");
-    if (paid) return { ok: true, message: "签到成功，获得 " + paid[1] + " 铜币" };
+    if (paid) return { ok: true, detail: "获得 " + paid[1] + " 铜币" };
     if ((redeem.body || "").indexOf("每日登录奖励已领取") >= 0) {
-      return { ok: true, message: "签到成功（页面显示今日已领取）" };
+      return { ok: true, already: true, detail: "今日已完成" };
     }
 
     var balance = await httpRequest(
@@ -355,10 +381,11 @@
     absorbSetCookie(map, balance.headers);
     var balanceMatch = new RegExp(compactDay + " 的每日登录奖励\\s*(\\d+)\\s*铜币").exec(balance.body || "");
     if (balanceMatch) {
-      return { ok: true, message: "签到成功（余额页确认，获得 " + balanceMatch[1] + " 铜币）" };
+      return { ok: true, detail: "获得 " + balanceMatch[1] + " 铜币" };
     }
-    var suffix = notes.length ? "（" + notes.join("；") + "）" : "";
-    return { ok: false, message: "余额页未见今日奖励（HTTP " + balance.status + "）" + suffix };
+    log("v2ex", "余额页未见今日奖励（HTTP " + balance.status + "）" +
+      (notes.length ? "（" + notes.join("；") + "）" : ""));
+    return { ok: false, message: "签到未确认，请稍后重试" };
   };
 
   // ---------- NodeSeek ----------
@@ -383,22 +410,24 @@
       nodeseekHeaders(map, ua)
     );
 
-    if (res.error) return { ok: false, message: "请求异常: " + res.error };
+    if (res.error) {
+      log("nodeseek", "请求异常: " + res.error);
+      return { ok: false, message: "请求异常，请稍后重试" };
+    }
     if (isChallenge(res.body)) {
-      return {
-        ok: false,
-        message: "Cloudflare 挑战页（HTTP " + res.status + "）：通常是 Cookie 里的 cf_clearance 过期，或与当前出口 IP/User-Agent 不匹配，请用 Safari 访问一次 nodeseek.com 刷新 Cookie 并保持同一出口策略",
-      };
+      return { ok: false, message: "Cloudflare 验证未通过，请用 Safari 访问一次刷新 Cookie" };
     }
 
     var data;
     try {
       data = JSON.parse(res.body);
     } catch (_) {
-      return { ok: false, message: "接口返回非 JSON（HTTP " + res.status + "）: " + res.body.slice(0, 120) };
+      log("nodeseek", "接口返回非 JSON（HTTP " + res.status + "）: " + res.body.slice(0, 120));
+      return { ok: false, message: "接口返回异常（HTTP " + res.status + "）" };
     }
     if (!data || typeof data !== "object" || Array.isArray(data)) {
-      return { ok: false, message: "接口返回异常结构: " + res.body.slice(0, 120) };
+      log("nodeseek", "接口返回异常结构: " + res.body.slice(0, 120));
+      return { ok: false, message: "接口返回异常（HTTP " + res.status + "）" };
     }
 
     var message = String(data.message || data.msg || "").trim();
@@ -406,19 +435,22 @@
     var current = data.current;
 
     if (data.success) {
-      var tail = current != null ? "，当前 " + current + " 鸡腿" : "";
-      return { ok: true, message: gain != null ? "签到成功，获得 " + gain + " 鸡腿" + tail : "签到成功" + tail };
+      var detail;
+      if (gain != null && current != null) detail = "获得 " + gain + " 鸡腿（当前 " + current + "）";
+      else if (gain != null) detail = "获得 " + gain + " 鸡腿";
+      else if (current != null) detail = "当前 " + current + " 鸡腿";
+      else detail = "今日已完成";
+      return { ok: true, detail: detail };
     }
     for (var i = 0; i < DONE_HINTS.length; i += 1) {
       if (message.indexOf(DONE_HINTS[i]) >= 0) {
-        var doneTail = current != null ? "（当前 " + current + " 鸡腿）" : "";
-        return { ok: true, already: true, message: "今日已签到" + doneTail + (message ? "：" + message : "") };
+        return { ok: true, already: true, detail: current != null ? "今日已完成（当前 " + current + "）" : "今日已完成" };
       }
     }
     if (res.status === 401 || res.status === 403 || message.toUpperCase().indexOf("USER NOT FOUND") >= 0) {
-      return { ok: false, message: "登录态无效（HTTP " + res.status + "）：Cookie 缺少有效的 session 或已过期，请用 Safari 重新登录 nodeseek.com 刷新" };
+      return { ok: false, message: "Cookie 已失效，请用 Safari 重新登录 nodeseek.com" };
     }
-    return { ok: false, message: "签到失败（HTTP " + res.status + "）" + (message ? ": " + message : "") };
+    return { ok: false, message: "签到失败（HTTP " + res.status + "）" + (message ? "：" + message : "") };
   };
 
   // ---------- Safari cookie capture (http-request script) ----------
@@ -574,10 +606,10 @@
     if (!cookieInfo) {
       var missing = sources.length
         ? cookieError
-        : "未配置 " + (isV2ex ? "v2ex_cookie" : "nodeseek_cookie") + "，且尚未从 Safari 抓取到 Cookie";
+        : "尚未抓取到登录状态，请用 Safari 登录访问一次 " + SITE_HOSTS[svc];
       log(svc, missing);
-      notify(svc, missing);
-      return;
+      var firstMissingToday = markMissingNotified(svc, now.day);
+      return { svc: svc, type: manual || firstMissingToday ? "missing" : "silent", detail: missing };
     }
 
     // Keep the UA paired with the captured cookie so NodeSeek's cf_clearance
@@ -588,8 +620,9 @@
     if (state.claimed === now.day) {
       var alreadyLocal = "今日已" + action + "（本地记录 " + now.day + "）";
       log(svc, alreadyLocal);
-      if (manual) notify(svc, alreadyLocal);
-      return;
+      return manual
+        ? { svc: svc, type: "claimed", detail: "今日已完成" }
+        : { svc: svc, type: "silent" };
     }
 
     if (state.day !== now.day || typeof state.target !== "number" || !isFinite(state.target) ||
@@ -605,11 +638,11 @@
     if (!manual && !fallback) {
       if (now.secOfDay < state.target) {
         log(svc, "今日随机目标 " + fmtTimeOfDay(state.target) + "，当前 " + fmtTimeOfDay(now.secOfDay) + " 未到，跳过（不请求接口）");
-        return;
+        return { svc: svc, type: "silent" };
       }
       if (Number(state.attempts || 0) >= MAX_ATTEMPTS) {
         log(svc, "今日已失败 " + state.attempts + " 次，停止重试");
-        return;
+        return { svc: svc, type: "silent" };
       }
     }
 
@@ -626,32 +659,96 @@
       state.claimed = now.day;
       state.attempts = 0;
       saveState(key, state);
-      log(svc, result.message);
-      notify(svc, result.message);
-      return;
+      var successDetail = result.detail || "今日已完成";
+      log(svc, "今日已" + action + "：" + successDetail);
+      return { svc: svc, type: result.already ? "already" : "success", detail: successDetail };
     }
 
     var attemptsNow = Number(state.attempts || 0) + 1;
     state.attempts = attemptsNow;
     saveState(key, state);
     var canAutoRetry = !fallback && attemptsNow < MAX_ATTEMPTS;
-    var failMessage = result.message + "（今日第 " + attemptsNow + " 次失败" +
-      (canAutoRetry ? "，下次打开 Surge 时自动重试" : "，今日不再自动重试，可手动运行重试") + "）";
-    log(svc, failMessage);
-    notify(svc, failMessage);
+    log(svc, result.message + "（今日第 " + attemptsNow + " 次失败" +
+      (canAutoRetry ? "，下次打开 Surge 时自动重试" : "，今日不再自动重试") + "）");
+    var shouldNotifyFailure = manual || fallback || attemptsNow >= MAX_ATTEMPTS;
+    return shouldNotifyFailure
+      ? { svc: svc, type: "failed", detail: result.message }
+      : { svc: svc, type: "silent" };
+  };
+
+  var isOkOutcome = function (o) {
+    return o.type === "success" || o.type === "already" || o.type === "claimed";
+  };
+
+  // One notification per run: aggregate both sites, use status-first titles,
+  // keep bodies short, and avoid technical "local record" wording.
+  var notifyOutcomes = function (outcomes) {
+    var list = [];
+    for (var i = 0; i < outcomes.length; i += 1) {
+      if (outcomes[i] && outcomes[i].type !== "silent") list.push(outcomes[i]);
+    }
+    if (!list.length) return;
+
+    var title = "";
+    var content = "";
+    if (list.length === 1) {
+      var o = list[0];
+      var label = SERVICE_LABELS[o.svc];
+      if (o.type === "success") {
+        title = label + " 签到成功";
+        content = o.detail || "今日已完成";
+      } else if (o.type === "already") {
+        title = label + " 已签到";
+        content = o.detail || "今日已完成";
+      } else if (o.type === "claimed") {
+        title = "今日已签到";
+        content = label + " 已完成";
+      } else if (o.type === "missing") {
+        title = label + " 未配置";
+        content = o.detail;
+      } else {
+        title = label + " 签到失败";
+        content = o.detail || "请稍后重试";
+      }
+    } else {
+      var allOk = true;
+      var allCompleted = true;
+      var names = [];
+      for (var j = 0; j < list.length; j += 1) {
+        if (!isOkOutcome(list[j])) allOk = false;
+        if (!(list[j].type === "already" || list[j].type === "claimed")) allCompleted = false;
+        names.push(SERVICE_LABELS[list[j].svc]);
+      }
+      if (allOk && allCompleted) {
+        title = "今日已签到";
+        content = names.join("、") + " 均已完成";
+      } else {
+        title = allOk ? "签到完成" : "签到未完成";
+        var lines = [];
+        for (var k = 0; k < list.length; k += 1) {
+          lines.push(SERVICE_LABELS[list[k].svc] + "：" + (list[k].detail || "未完成"));
+        }
+        content = lines.join("\n");
+      }
+    }
+    postNotification(title, content);
   };
 
   var safeRun = async function (svc) {
     try {
-      await runService(svc);
+      return await runService(svc);
     } catch (err) {
-      var message = "脚本异常: " + errorText(err);
-      log(svc, message);
-      notify(svc, message);
+      log(svc, "脚本异常: " + errorText(err));
+      return { svc: svc, type: "failed", detail: "脚本异常，请查看 Surge 日志" };
     }
   };
 
-  Promise.all([safeRun("v2ex"), safeRun("nodeseek")]).then(
+  var main = async function () {
+    var outcomes = await Promise.all([safeRun("v2ex"), safeRun("nodeseek")]);
+    notifyOutcomes(outcomes);
+  };
+
+  main().then(
     function () { $done(); },
     function (err) {
       log("main", errorText(err));
