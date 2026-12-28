@@ -2,9 +2,9 @@
  * Checkin — Surge script for manual multi-site daily check-in.
  *
  * No scheduled wakeups and no automatic check-in:
- *  - Information panel: auto refresh only renders today's status (local, read-only).
- *  - Tapping the panel (Surge passes $trigger === "button") runs check-in for both
- *    sites concurrently, posts one aggregated notification, and updates the panel.
+ *  - Information panel: tapping refresh runs check-in for both sites, posts one
+ *    aggregated notification, and renders the outcome in the panel. If Surge
+ *    ever evaluates the panel via auto-interval, it only renders local status.
  *  - Running the script manually from Surge / Shortcuts also performs check-in.
  *
  * State per site is only { claimed: "YYYY-MM-DD" }; once claimed, further taps
@@ -268,7 +268,7 @@
       "Accept-Language": "zh-CN,zh-Hans;q=0.9",
       "Sec-Fetch-Dest": "document",
       "Sec-Fetch-Mode": "navigate",
-      "Sec-Fetch-Site": "none",
+      "Sec-Fetch-Site": referer ? "same-origin" : "none",
       "Priority": "u=0, i",
       "Cookie": cookieHeader(map)
     };
@@ -639,10 +639,13 @@
 
   // ---------- panel / manual entry ----------
 
-  // Surge only applies a panel script result when `title` is non-empty; an empty
-  // title falls back to "未命名面板" and leaves the static placeholder content.
-  // A zero-width space passes that check while keeping the title visually blank.
-  var PANEL_TITLE = "\u200B";
+  // Surge requires a non-empty `title` before it accepts a panel script result.
+  // A single space satisfies that check and renders as an empty title.
+  var PANEL_TITLE = " ";
+
+  var panelDone = function (content) {
+    $done({ title: PANEL_TITLE, content: content });
+  };
 
   var statusLine = function (svc, state, day) {
     return SERVICE_LABELS[svc] + "：" + (state && state.claimed === day ? "已完成" : "未签到");
@@ -650,11 +653,10 @@
 
   var showStatusPanel = function () {
     var now = cnNow();
-    $done({
-      title: PANEL_TITLE,
-      content: statusLine("v2ex", loadState(STORE_KEYS.v2ex), now.day) + "\n" +
-        statusLine("nodeseek", loadState(STORE_KEYS.nodeseek), now.day),
-    });
+    panelDone(
+      statusLine("v2ex", loadState(STORE_KEYS.v2ex), now.day) + "\n" +
+      statusLine("nodeseek", loadState(STORE_KEYS.nodeseek), now.day)
+    );
   };
 
   var showOutcomePanel = function (outcomes) {
@@ -662,33 +664,49 @@
     for (var i = 0; i < outcomes.length; i += 1) {
       lines.push(SERVICE_LABELS[outcomes[i].svc] + "：" + (outcomes[i].detail || "未完成"));
     }
-    $done({ title: PANEL_TITLE, content: lines.join("\n") });
+    panelDone(lines.join("\n"));
   };
 
-  var isPanel = typeof $input !== "undefined" && $input && $input.purpose === "panel";
+  // $input / $trigger are documented for panel runs but not guaranteed on all
+  // iOS builds. Never reference either unguarded: an uncaught ReferenceError
+  // aborts the session and leaves the panel stuck on its static placeholder.
+  var trigger = typeof $trigger !== "undefined" ? $trigger : "";
+  var isPanel = (typeof $input !== "undefined" && $input && $input.purpose === "panel") ||
+    trigger === "button" || trigger === "auto-interval";
+  log("main", "started" + (isPanel ? " [panel]" : "") + ", trigger=" + (trigger || "(none)"));
 
   if (isPanel) {
-    if ($trigger === "button") {
-      // Tapping the panel performs the check-in; auto refresh stays read-only.
+    if (trigger === "auto-interval") {
+      showStatusPanel();
+      return;
+    }
+    // Tapping the panel performs the check-in; auto refresh stays read-only.
+    try {
       runCheckins().then(function (outcomes) {
         notifyOutcomes(outcomes);
         showOutcomePanel(outcomes);
       }, function (err) {
         log("main", errorText(err));
-        $done({ title: PANEL_TITLE, content: "V2EX：未完成\nNodeSeek：未完成" });
+        panelDone("V2EX：未完成\nNodeSeek：未完成");
       });
-    } else {
-      showStatusPanel();
+    } catch (err) {
+      log("main", "脚本异常: " + errorText(err));
+      panelDone("V2EX：未完成\nNodeSeek：未完成");
     }
     return;
   }
 
   // Manual invocation from script list / Shortcuts / editor.
-  runCheckins().then(function (outcomes) {
-    notifyOutcomes(outcomes);
-    $done();
-  }, function (err) {
-    log("main", errorText(err));
+  try {
+    runCheckins().then(function (outcomes) {
+      notifyOutcomes(outcomes);
+      $done();
+    }, function (err) {
+      log("main", errorText(err));
+      try { $done(); } catch (_) {}
+    });
+  } catch (err) {
+    log("main", "脚本异常: " + errorText(err));
     try { $done(); } catch (_) {}
-  });
+  }
 })();
