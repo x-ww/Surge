@@ -554,7 +554,15 @@
     }
 
     if (result.ok) {
-      saveState(key, { claimed: now.day });
+      var gainMatch = /获得\s*(\d+)\s*(铜币|鸡腿)/.exec(result.detail || "");
+      var prev = loadState(key);
+      // Keep today's gain if the site itself reports "already signed" on a retry.
+      var keepGain = prev && prev.claimed === now.day ? prev : {};
+      saveState(key, {
+        claimed: now.day,
+        gain: gainMatch ? gainMatch[1] : (keepGain.gain || null),
+        unit: gainMatch ? gainMatch[2] : (keepGain.unit || ""),
+      });
       var detail = result.detail || "今日已完成";
       log(svc, "今日已完成：" + detail);
       return { svc: svc, type: result.already ? "already" : "success", detail: detail };
@@ -640,11 +648,19 @@
   // ---------- panel / manual entry ----------
 
   // Surge always renders a title row for information panels and requires a
-  // non-empty title to accept the script result. Keep the whole panel to that
-  // single line: symbols + site names. Pass content: null (rather than an empty
-  // string, which Surge renders as a blank second line).
-  var panelDone = function (title) {
-    $done({ title: title, content: null });
+  // non-empty title to accept the script result. Keep line 1 as compact symbols
+  // + site names, and line 2 as today's gains (or the date when none yet).
+  var panelDone = function (title, content) {
+    $done({ title: title, content: content || null });
+  };
+
+  var panelGains = function (now) {
+    var out = [];
+    var v2 = loadState(STORE_KEYS.v2ex);
+    var ns = loadState(STORE_KEYS.nodeseek);
+    if (v2 && v2.claimed === now.day && v2.gain) out.push("+" + v2.gain + (v2.unit ? " " + v2.unit : ""));
+    if (ns && ns.claimed === now.day && ns.gain) out.push("+" + ns.gain + (ns.unit ? " " + ns.unit : ""));
+    return out.length ? out.join(" · ") : now.day.slice(5).replace("-", "/");
   };
 
   var statusSummary = function () {
@@ -655,7 +671,8 @@
   };
 
   var showStatusPanel = function () {
-    panelDone(statusSummary());
+    var now = cnNow();
+    panelDone(statusSummary(), panelGains(now));
   };
 
   var outcomeSymbol = function (outcome) {
@@ -667,15 +684,13 @@
   var outcomeSummary = function (outcomes) {
     var parts = [];
     for (var i = 0; i < outcomes.length; i += 1) {
-      var o = outcomes[i];
-      var gain = o.type === "success" ? /获得\s*(\d+)/.exec(o.detail || "") : null;
-      parts.push(outcomeSymbol(o) + " " + SERVICE_LABELS[o.svc] + (gain ? " +" + gain[1] : ""));
+      parts.push(outcomeSymbol(outcomes[i]) + " " + SERVICE_LABELS[outcomes[i].svc]);
     }
     return parts.join(" · ");
   };
 
   var showOutcomePanel = function (outcomes) {
-    panelDone(outcomeSummary(outcomes));
+    panelDone(outcomeSummary(outcomes), panelGains(cnNow()));
   };
 
   // $input / $trigger are documented for panel runs but not guaranteed on all
@@ -698,11 +713,11 @@
         showOutcomePanel(outcomes);
       }, function (err) {
         log("main", errorText(err));
-        panelDone("✗ V2EX · ✗ NodeSeek");
+        panelDone("✗ V2EX · ✗ NodeSeek", panelGains(cnNow()));
       });
     } catch (err) {
       log("main", "脚本异常: " + errorText(err));
-      panelDone("✗ V2EX · ✗ NodeSeek");
+      panelDone("✗ V2EX · ✗ NodeSeek", panelGains(cnNow()));
     }
     return;
   }
