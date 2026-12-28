@@ -1,11 +1,11 @@
 #!name=每日签到
-#!desc=V2EX 与 NodeSeek 每日自动签到（每次打开 Surge 触发 + 23:07 一次兜底；随机目标时刻；需 Surge iOS 5.22+；Safari 访问后自动抓取 Cookie）
+#!desc=多站点每日自动签到（每次打开 Surge 触发 + 23:07 兜底；随机目标时刻；自动抓取 Cookie；需 Surge iOS 5.22+）
 #!category=x-ww
 #!author=x-ww
 #!homepage=https://github.com/x-ww/Surge
 #!requirement=CORE_VERSION>=20
 #!arguments=v2ex_cookie:-,nodeseek_cookie:-,policy:-,user_agent:-
-#!arguments-desc=默认 "-" 表示留空/自动：Cookie 优先自动抓取——开启 HTTPS 解密并信任 Surge 证书后，用 Safari 登录访问一次 v2ex.com / nodeseek.com 即自动保存完整 Cookie 与 UA，无需填写。v2ex_cookie（可只填 A2 值或完整 Cookie）与 nodeseek_cookie（必须含 session 的完整 Cookie）只在尚未抓取到有效 Cookie 时作为兜底（抓取到的 Cookie 始终优先）。可选：policy（指定请求出口的策略/策略组名，留空跟随规则，建议与 Safari 走同一出口以匹配 cf_clearance）；user_agent（留空时优先用抓取到的 Safari UA，无抓取则用 macOS Safari UA）。Surge 每次启动都会触发脚本，当天首次触发随机选一个全天任意秒目标并保存；之后启动时未到目标不发请求，到了（或过了）目标才签到；失败会在下次打开 Surge 时重试，每天最多 3 次；23:07 还有一次兜底（共 1 次/天定时唤醒），忽略目标时刻和 3 次上限再确保尝试一次；手动运行可立即重试。
+#!arguments-desc=默认 "-" 表示留空/自动：Cookie 优先由 Safari 抓取（开启 HTTPS 解密并信任 Surge 证书后，登录访问对应站点一次即可自动保存 Cookie 与 UA）；各 Cookie 参数仅作兜底。可选：policy（指定请求出口策略，留空跟随规则）；user_agent（留空优先用抓取到的 Safari UA）。每次打开 Surge 触发，按当天随机目标时刻签到；23:07 兜底一次；失败下次打开重试，每天最多 3 次；手动运行可立即重试。
 
 [Rule]
 # 仅对这 4 个抓取主机降级 QUIC，避免 Safari 走 HTTP/3 绕过 MITM 导致抓不到 Cookie
