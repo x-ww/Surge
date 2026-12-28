@@ -641,9 +641,10 @@
 
   // Surge always renders a title row for information panels and requires a
   // non-empty title to accept the script result. Keep the whole panel to that
-  // single line: symbols + site names, no extra label or redundant status text.
+  // single line: symbols + site names. Pass content: null (rather than an empty
+  // string, which Surge renders as a blank second line).
   var panelDone = function (title) {
-    $done({ title: title });
+    $done({ title: title, content: null });
   };
 
   var statusSummary = function () {
